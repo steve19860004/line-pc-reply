@@ -1,0 +1,350 @@
+﻿# LINE AI 回覆 電腦版（原型）
+# 讀 LINE 電腦版的聊天列表 → 有新訊息就交給 AI → 擬稿（放進輸入框）或自動送出。
+# 不動滑鼠；處理完會把你原本在用的視窗切回前面。
+param([switch]$SelfTest, [switch]$Once)
+
+$ErrorActionPreference = 'Continue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class LW {
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
+}
+"@
+
+$Here = $PSScriptRoot
+$CfgPath = Join-Path $Here '設定.json'
+$LogPath = Join-Path $Here '紀錄.txt'
+$StatePath = Join-Path $Here 'state.json'
+
+function Log($s) {
+  $line = "$(Get-Date -Format 'MM-dd HH:mm:ss')  $s"
+  Write-Host $line
+  try { Add-Content -Path $LogPath -Value $line -Encoding UTF8 } catch {}
+}
+
+# ---------- 設定 ----------
+$DefaultCfg = [ordered]@{
+  provider           = 'ollama'       # ollama＝電腦上的本地模型（免費、不用 Key）；gemini＝Google 雲端
+  ollama_model       = 'qwen2.5:7b'
+  ollama_url         = 'http://localhost:11434'
+  api_key            = ''             # provider 用 gemini 時才需要
+  model              = 'gemini-2.5-flash'
+  mode               = 'draft'        # draft＝放進輸入框讓你按 Enter；auto＝直接送出
+  persona            = '你是冷氣師傅的 LINE 小幫手，用繁體中文、口氣親切簡短（1～3 句）。不知道的事不要亂編，說會請師傅親自回覆。不要報價、不要答應折扣或時間，這些都說師傅會確認。'
+  only_reply         = @()            # 有填就只回這些人（名稱要完全一樣）
+  never_reply        = @('LINE','LINE Pay','LINE Bank','LINE錢包','LINE商家報','LINE POINTS GAME 台灣','LINE原創市集','LINE 散步趣','LINE發票管家','Keep筆記')
+  handoff_keywords   = @('真人','專人','找老闆','太貴','便宜一點','殺價','打折','折扣','退錢','退款','客訴','投訴','取消','賠償','不滿意')
+  handoff_ack        = '好的，已經通知師傅本人，請稍等一下，會親自回覆您🙏'
+  quiet_minutes      = 30
+  reply_guard        = $true          # AI 提到金額、匯款、連結、保證打折 → 改擬稿
+  max_per_contact_10min = 4
+  poll_seconds       = 4
+  skip_when_line_in_front = $true     # 你正在用 LINE 時不插手
+}
+if (-not (Test-Path $CfgPath)) {
+  ($DefaultCfg | ConvertTo-Json -Depth 5) | Set-Content -Path $CfgPath -Encoding UTF8
+}
+function LoadCfg {
+  $c = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
+  foreach ($k in $DefaultCfg.Keys) { if (-not ($c.PSObject.Properties.Name -contains $k)) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $DefaultCfg[$k] } }
+  return $c
+}
+$Cfg = LoadCfg
+
+# ---------- 狀態（安靜期、每人次數）----------
+$State = @{ muted = @{}; sent = @{} }
+if (Test-Path $StatePath) {
+  try { $j = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json
+        foreach ($p in $j.muted.PSObject.Properties) { $State.muted[$p.Name] = [datetime]$p.Value } } catch {}
+}
+function SaveState { try { (@{ muted = $State.muted } | ConvertTo-Json -Depth 3) | Set-Content -Path $StatePath -Encoding UTF8 } catch {} }
+
+# ---------- 通知 ----------
+$Tray = New-Object System.Windows.Forms.NotifyIcon
+$Tray.Icon = [System.Drawing.SystemIcons]::Information
+$Tray.Text = 'LINE AI 回覆 電腦版'
+$Tray.Visible = $true
+function Notify($title, $text) { try { $Tray.ShowBalloonTip(8000, $title, $text, 'Info') } catch {} }
+
+# ---------- UI Automation 小工具 ----------
+$AE = [System.Windows.Automation.AutomationElement]
+$RW = [System.Windows.Automation.TreeWalker]::RawViewWalker
+function RawAll($el, $depth) {
+  $res = New-Object System.Collections.ArrayList
+  if ($depth -gt 40) { return ,$res }
+  $ch = $RW.GetFirstChild($el)
+  while ($ch -ne $null) { [void]$res.Add($ch); foreach ($x in (RawAll $ch ($depth + 1))) { [void]$res.Add($x) }; $ch = $RW.GetNextSibling($ch) }
+  return ,$res
+}
+function TypeName($el) { try { return $el.Current.ControlType.ProgrammaticName } catch { return '' } }
+
+function FindLineWindow {
+  $p = Get-Process LINE -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $p) { return $null }
+  foreach ($w in $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    try { if ($w.Current.ProcessId -eq $p.Id -and $w.Current.ClassName -eq 'AllInOneWindow') { return $w } } catch {}
+  }
+  return $null
+}
+
+# 聊天列表裡的每個聊天室（按鈕，class 空白、在左邊列表）
+function ParseChat($name) {
+  $t = @($name.Split(',') | ForEach-Object { $_.Trim() })
+  $o = [ordered]@{ raw = $name; title = $t[0]; unread = 0; preview = ''; date = ''; group = $false }
+  if ($t.Count -lt 2) { return $o }
+  if ($t.Count -ge 3 -and $t[-1] -eq $t[0]) { $o.group = $true }                 # 群組／社群：最後一段重複名稱
+  if ($t[1] -match '^\d+人$') { $o.group = $true }
+  $num = 0; for ($q = 1; $q -lt $t.Count -and $t[$q] -match '^\d+$'; $q++) { $num++ }
+  if ($num -ge 2) { $o.group = $true }                                          # 成員數＋未讀數 → 群組
+  $o.date = $t[-1]
+  $i = 1
+  if ($t[$i] -match '^[\d,]+$' -and $t.Count -ge 4) { $o.unread = [int]($t[$i] -replace ',',''); $i++ }
+  if ($o.group -and $i -lt $t.Count -and $t[$i] -match '^\d+$') { $o.unread = [int]$t[$i]; $i++ }
+  $end = if ($o.group) { $t.Count - 3 } else { $t.Count - 2 }
+  if ($end -ge $i) { $o.preview = ($t[$i..$end] -join ', ') }
+  return $o
+}
+function ReadChatList($win) {
+  $wr = $win.Current.BoundingRectangle
+  $list = @()
+  foreach ($e in (RawAll $win 0)) {
+    try {
+      if ((TypeName $e) -ne 'ControlType.Button') { continue }
+      if ([string]$e.Current.ClassName -ne '') { continue }
+      $r = $e.Current.BoundingRectangle
+      if (($r.X - $wr.X) -gt 120) { continue }        # 只要左邊聊天列表
+      $n = $e.Current.Name; if (-not $n) { continue }
+      $c = ParseChat $n; $c.el = $e
+      $list += [pscustomobject]$c
+    } catch {}
+  }
+  return $list
+}
+function CurrentHeader($win) {
+  $wr = $win.Current.BoundingRectangle
+  foreach ($e in (RawAll $win 0)) {
+    try {
+      $r = $e.Current.BoundingRectangle; $ry = $r.Y - $wr.Y; $rx = $r.X - $wr.X
+      if ($ry -gt 50 -and $ry -lt 108 -and $rx -gt 300 -and $rx -lt 1000 -and [string]$e.Current.ClassName -eq 'LcButton' -and $e.Current.Name) { return $e.Current.Name }
+    } catch {}
+  }
+  return ''
+}
+function HeaderHas($win, $title) {
+  $wr = $win.Current.BoundingRectangle
+  foreach ($e in (RawAll $win 0)) {
+    try {
+      $r = $e.Current.BoundingRectangle; $ry = $r.Y - $wr.Y
+      if ($ry -gt 50 -and $ry -lt 108 -and [string]$e.Current.ClassName -eq 'LcButton' -and $e.Current.Name -eq $title) { return $true }
+    } catch {}
+  }
+  return $false
+}
+# 對話內容：Text 元件，名稱像「對方, 內容, 時間」或「內容, 時間, 已讀」
+function ReadMessages($win, $title) {
+  $msgs = @()
+  foreach ($e in (RawAll $win 0)) {
+    try {
+      if ((TypeName $e) -ne 'ControlType.Text' -or [string]$e.Current.ClassName -ne '') { continue }
+      $n = $e.Current.Name; if (-not $n) { continue }
+      $t = @($n.Split(',') | ForEach-Object { $_.Trim() })
+      if ($t.Count -lt 2) { continue }                                   # 日期分隔線
+      if ($t[0] -eq $title -and $t.Count -ge 3) {
+        $msgs += [pscustomobject]@{ me = $false; text = ($t[1..($t.Count - 2)] -join ', ') }
+      } elseif ($t[-1] -eq '已讀' -or $t[-1] -like '已讀*') {
+        $msgs += [pscustomobject]@{ me = $true; text = ($t[0..($t.Count - 3)] -join ', ') }
+      } elseif ($t[-1] -match '^(上午|下午)\s*\d') {
+        $msgs += [pscustomobject]@{ me = $true; text = ($t[0..($t.Count - 2)] -join ', ') }
+      }
+    } catch {}
+  }
+  return $msgs
+}
+function FindInputBox($win) {
+  foreach ($e in (RawAll $win 0)) { try { if ([string]$e.Current.ClassName -eq 'AutoSuggestTextArea' -and (TypeName $e) -eq 'ControlType.Edit') { return $e } } catch {} }
+  return $null
+}
+function OpenChat($win, $chat) {
+  $chat.el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 900
+  return (HeaderHas $win $chat.title)
+}
+function SetInput($box, $text) { $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($text) }
+function GetInput($box) { try { return $box.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { return '' } }
+function PressEnter($hwnd) {
+  [void][LW]::PostMessage($hwnd, 0x0100, [IntPtr]0x0D, [IntPtr]0x001C0001)
+  [void][LW]::PostMessage($hwnd, 0x0101, [IntPtr]0x0D, [IntPtr]0xC01C0001)
+}
+function RestoreFocus($prev) {
+  if ($prev -eq [IntPtr]::Zero) { return }
+  [LW]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [LW]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  [void][LW]::SetForegroundWindow($prev)
+}
+
+# ---------- AI ----------
+function AskAI($title, $history) {
+  $convo = ($history | ForEach-Object { if ($_.me) { "我：$($_.text)" } else { "$($title)：$($_.text)" } }) -join "`n"
+  $prompt = "$($Cfg.persona)`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。如果對方只是客套結尾（好、謝謝、收到、貼圖）、廣告或不需要回，就只輸出 SKIP。`n`n$convo"
+  if ($Cfg.provider -eq 'ollama') { return (AskOllama $prompt) }
+  if (-not $Cfg.api_key) { return "（測試回覆）收到您的訊息了，師傅稍後回覆您喔！" }
+  $body = @{ contents = @(@{ role = 'user'; parts = @(@{ text = $prompt }) }); generationConfig = @{ temperature = 0.5; maxOutputTokens = 300 } } | ConvertTo-Json -Depth 8
+  $url = "https://generativelanguage.googleapis.com/v1beta/models/$($Cfg.model):generateContent?key=$($Cfg.api_key)"
+  for ($try = 0; $try -lt 2; $try++) {
+    try {
+      $r = Invoke-RestMethod -Method Post -Uri $url -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 60
+      $txt = ($r.candidates[0].content.parts | ForEach-Object { $_.text }) -join ''
+      return $txt.Trim()
+    } catch {
+      $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
+      if ($code -eq 429) { Log "AI 額度用完了（429），免費額度每天會重置"; Notify 'LINE AI 回覆' 'AI 額度用完了，免費額度每天會重置'; return $null }
+      if ($code -eq 401 -or $code -eq 403) { Log "AI Key 無效或沒權限（$code），請檢查 設定.json 的 api_key"; return $null }
+      if ($code -eq 404) { Log "找不到模型 $($Cfg.model)，請把 model 改成 gemini-2.5-flash"; return $null }
+      Log "AI 失敗：$($_.Exception.Message)"; Start-Sleep -Seconds 2
+    }
+  }
+  return $null
+}
+function AskOllama($prompt) {
+  $body = @{ model = $Cfg.ollama_model; stream = $false; think = $false
+             messages = @(@{ role = 'user'; content = $prompt })
+             options = @{ temperature = 0.5; num_predict = 300 } } | ConvertTo-Json -Depth 6
+  try {
+    $r = Invoke-RestMethod -Method Post -Uri "$($Cfg.ollama_url)/api/chat" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 180
+    $t = [string]$r.message.content
+    $t = [regex]::Replace($t, '(?s)<think>.*?</think>', '')
+    return $t.Trim()
+  } catch {
+    $m = $_.Exception.Message
+    if ($m -match 'not found' -or $m -match '404') { Log "本地模型 $($Cfg.ollama_model) 還沒下載：請在命令提示字元輸入 ollama pull $($Cfg.ollama_model)" }
+    elseif ($m -match 'connect|無法連線|actively refused|拒絕') { Log "連不到 Ollama：請先打開 Ollama（右下角要有小羊駝圖示）" }
+    else { Log "本地模型失敗：$m" }
+    return $null
+  }
+}
+function GuardWhy($reply) {
+  if (-not $Cfg.reply_guard) { return $null }
+  if ($reply -match '\d[\d,，.]*\s*(元|塊|萬|千)|NT\s*\$?\s*\d|\$\s*\d|新台幣|台幣') { return '提到金額' }
+  foreach ($w in @('匯款','轉帳','帳號','帳戶','銀行','刷卡','付款','訂金','LINE Pay')) { if ($reply -like "*$w*") { return "提到「$w」" } }
+  if ($reply -match 'https?://|www\.') { return '含有連結' }
+  foreach ($w in @('保證','打折','折扣','優惠價','退款','退錢','賠償','免費')) { if ($reply -like "*$w*") { return "做出承諾「$w」" } }
+  return $null
+}
+
+# ---------- 主流程：處理一個有新訊息的聊天室 ----------
+function HandleChat($win, $hwnd, $chat) {
+  $title = $chat.title
+  if ($State.muted.ContainsKey($title) -and $State.muted[$title] -gt (Get-Date)) { Log "「$title」真人接手中（安靜到 $($State.muted[$title].ToString('HH:mm'))），AI 不插話"; return }
+  $prev = [LW]::GetForegroundWindow()
+  try {
+    if (-not (OpenChat $win $chat)) { Log "「$title」打不開對話，略過"; return }
+    $msgs = @(ReadMessages $win $title)
+    if ($msgs.Count -eq 0) { Log "「$title」讀不到訊息內容，略過"; return }
+    # 最後一則是我傳的 → 不用回
+    if ($msgs[-1].me) { Log "「$title」最後一則是你自己傳的，不回"; return }
+    $newIn = @(); for ($k = $msgs.Count - 1; $k -ge 0 -and -not $msgs[$k].me; $k--) { $newIn = ,$msgs[$k] + $newIn }
+    $lastText = ($newIn | ForEach-Object { $_.text }) -join ' / '
+    Log "收到「$title」：$lastText"
+
+    if (-not $State.sent.ContainsKey($title)) { $State.sent[$title] = New-Object System.Collections.ArrayList }
+    # 轉真人
+    $kw = $null; foreach ($w in $Cfg.handoff_keywords) { if ($w -and $lastText -like "*$w*") { $kw = $w; break } }
+    $box = FindInputBox $win
+    if ($kw) {
+      Notify "🙋 請親自回覆：$title" "$lastText（關鍵字「$kw」，AI 沒有自動回）"
+      if ($Cfg.quiet_minutes -gt 0) { $State.muted[$title] = (Get-Date).AddMinutes($Cfg.quiet_minutes); SaveState }
+      Log "🙋「$title」要你親自處理（關鍵字「$kw」），AI 安靜 $($Cfg.quiet_minutes) 分鐘"
+      if ($Cfg.handoff_ack -and $box) { Deliver $hwnd $box $title $Cfg.handoff_ack $null }
+      return
+    }
+
+    # 每人次數上限（防跟機器人互回）
+    $now = Get-Date
+    $recent = @($State.sent[$title] | Where-Object { ($now - $_).TotalMinutes -lt 10 })
+    $State.sent[$title] = New-Object System.Collections.ArrayList; foreach ($x in $recent) { [void]$State.sent[$title].Add($x) }
+
+    $hist = @($msgs | Select-Object -Last 12)
+    $ans = AskAI $title $hist
+    if (-not $ans) { return }
+    if ($ans -match '^\s*SKIP\s*$') { Log "「$title」AI 判斷不用回"; return }
+    $why = GuardWhy $ans
+    if (-not $why -and $recent.Count -ge $Cfg.max_per_contact_10min) { $why = "10 分鐘內已自動回 $($recent.Count) 次，疑似跟機器人互回" }
+    if (-not $box) { Log "找不到輸入框，略過"; return }
+    Deliver $hwnd $box $title $ans $why
+  } finally {
+    RestoreFocus $prev
+  }
+}
+function Deliver($hwnd, $box, $title, $text, $why) {
+  SetInput $box $text
+  Start-Sleep -Milliseconds 300
+  if ($Cfg.mode -eq 'auto' -and -not $why) {
+    PressEnter $hwnd
+    Start-Sleep -Milliseconds 1200
+    if ((GetInput $box) -eq '') {
+      [void]$State.sent[$title].Add((Get-Date))
+      Log "✅ 已自動回「$title」：$text"
+    } else { Log "⚠️「$title」送出沒成功，已留在輸入框：$text"; Notify "LINE AI 擬稿：$title" $text }
+  } else {
+    if ($why) { Log "🛡️「$title」$why → 改擬稿" }
+    Log "📝 擬稿已放進「$title」的輸入框：$text"
+    Notify "LINE AI 擬稿：$title" "$text`n（已放進輸入框，看過按 Enter 送出）"
+  }
+}
+
+# ---------- 啟動 ----------
+Log "=== LINE AI 回覆 電腦版 啟動（模式：$(if ($Cfg.mode -eq 'auto') {'全自動送出'} else {'擬稿'})，AI：$(if ($Cfg.provider -eq 'ollama') {"本地模型 $($Cfg.ollama_model)"} else {"Gemini $($Cfg.model)"})）==="
+if ($Cfg.provider -ne 'ollama' -and -not $Cfg.api_key) { Log "⚠️ 設定.json 還沒填 api_key：先用固定的測試回覆" }
+
+if ($SelfTest) {
+  # 自我測試：讀 Keep 筆記最後一則，請 AI 擬一句，放進 Keep 的輸入框（不送出）
+  $win = FindLineWindow; if (-not $win) { Log "找不到 LINE 主視窗"; exit }
+  $hwnd = [IntPtr]$win.Current.NativeWindowHandle
+  $prev = [LW]::GetForegroundWindow()
+  $keep = ReadChatList $win | Where-Object { $_.title -like 'Keep*' } | Select-Object -First 1
+  $list = ReadChatList $win
+  Log "聊天列表讀到 $($list.Count) 個；前 8 個："
+  foreach ($c in ($list | Select-Object -First 8)) { Log ("  {0}｜未讀 {1}｜群組 {2}｜{3}" -f $c.title, $c.unread, $c.group, $c.preview) }
+  if ($keep -and (OpenChat $win $keep)) {
+    $m = @(ReadMessages $win $keep.title)
+    Log "Keep 筆記讀到 $($m.Count) 則訊息，最後一則：$(if ($m.Count) { $m[-1].text })"
+    $box = FindInputBox $win
+    $ans = AskAI '客人' @([pscustomobject]@{ me = $false; text = '請問冷氣漏水可以來看嗎？' })
+    Log "AI 測試回覆：$ans"
+    if ($box) { SetInput $box ("[自我測試擬稿，不會送出] " + $ans); Log "已放進 Keep 輸入框（沒有送出）" }
+  } else { Log "打不開 Keep 筆記" }
+  RestoreFocus $prev
+  $Tray.Visible = $false; exit
+}
+
+$seen = @{}
+$first = $true
+while ($true) {
+  try {
+    $Cfg = LoadCfg
+    $win = FindLineWindow
+    if (-not $win) { Start-Sleep -Seconds 10; continue }
+    $hwnd = [IntPtr]$win.Current.NativeWindowHandle
+    $list = ReadChatList $win
+    foreach ($c in $list) {
+      $key = "$($c.unread)|$($c.preview)|$($c.date)"
+      $old = $seen[$c.title]; $seen[$c.title] = $key
+      if ($first) { continue }                       # 第一次只記錄現況，不回舊訊息
+      if ($c.unread -le 0 -or $old -eq $key) { continue }
+      if ($c.group) { continue }
+      if ($Cfg.never_reply -contains $c.title) { continue }
+      if (@($Cfg.only_reply).Count -gt 0 -and -not (@($Cfg.only_reply) -contains $c.title)) { continue }
+      if ($Cfg.skip_when_line_in_front -and [LW]::GetForegroundWindow() -eq $hwnd) { Log "你正在用 LINE，「$($c.title)」先不插手"; $seen[$c.title] = $old; continue }
+      HandleChat $win $hwnd $c
+      break                                         # 一次處理一個，下一輪再看
+    }
+    if ($first) { Log "已記下目前 $($list.Count) 個聊天室，開始監看新訊息…" }
+    $first = $false
+  } catch { Log "錯誤：$($_.Exception.Message)" }
+  if ($Once) { break }
+  Start-Sleep -Seconds ([Math]::Max(2, [int]$Cfg.poll_seconds))
+}

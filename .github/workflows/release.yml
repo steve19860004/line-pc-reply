@@ -1,0 +1,21 @@
+name: release
+on:
+  push:
+    branches: [main]
+    paths: ['LINE-AI-PC/**', '.github/workflows/release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Zip
+        run: zip -r LINE-AI-PC.zip LINE-AI-PC
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" LINE-AI-PC.zip --title "LINE AI 回覆 電腦版 $TAG" --notes "下載 LINE-AI-PC.zip，解壓縮後點兩下「啟動 LINE AI 回覆.bat」。" --latest

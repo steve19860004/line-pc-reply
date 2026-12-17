@@ -1,0 +1,55 @@
+# LINE AI 回覆 電腦版
+
+讀 **LINE 電腦版（Windows）** 收到的訊息，用 AI 幫你擬好回覆。手機版「LINE AI 回覆」的電腦版本，**不分手機是安卓還是 iPhone 都能用**。
+
+- 免安裝：用 Windows 內建的 PowerShell 執行，解壓縮就能用
+- 不動滑鼠：用 Windows 的無障礙自動化讀 LINE 視窗、填字、送出，處理完會把你原本在用的視窗切回前面
+- 預設用**本地模型**（Ollama），免費、不用 Key、訊息不會傳出電腦；也可以改用 Gemini
+- 預設**擬稿模式**：AI 回覆放進輸入框，你看過按 Enter 才送出
+
+## 下載
+
+👉 [LINE-AI-PC.zip](https://github.com/steve19860004/line-pc-reply/releases/latest/download/LINE-AI-PC.zip)
+
+## 使用方式
+
+1. 安裝並打開 [LINE 電腦版](https://line.me/) 和 [Ollama](https://ollama.com/)
+2. 解壓縮 LINE-AI-PC.zip
+3. 第一次使用：點兩下「下載本地模型.bat」（qwen2.5:7b，約 4.7 GB）
+4. 點兩下「啟動 LINE AI 回覆.bat」，黑色視窗開著就代表在運作
+5. 有人傳 LINE 給你，幾秒內擬好的回覆就會出現在那個聊天室的輸入框，右下角也會跳通知
+
+LINE 主視窗要開著（可以放在其他視窗後面，不要關到工作列小圖示）。
+
+## 設定（設定.json，第一次啟動後產生，用記事本開）
+
+| 項目 | 說明 |
+|---|---|
+| `mode` | `draft`＝擬稿（預設）；`auto`＝直接送出 |
+| `provider` | `ollama`＝本地模型（預設）；`gemini`＝Google 雲端，要填 `api_key` |
+| `ollama_model` | 本地模型名稱，預設 `qwen2.5:7b` |
+| `persona` | AI 的口氣與規則 |
+| `only_reply` | 有填就只回這些人 |
+| `never_reply` | 永遠不回的聊天室 |
+| `handoff_keywords` | 客人說了這些字（真人、殺價、退款…）就不讓 AI 回，改通知你 |
+| `quiet_minutes` | 轉真人後 AI 對這個人安靜幾分鐘（預設 30） |
+| `reply_guard` | AI 回覆提到金額、匯款、連結、保證打折時改成擬稿 |
+
+群組、社群一律不回。你正在使用 LINE 時，程式不會插手。
+
+## 安全與限制
+
+- 這是模擬人操作官方 LINE 電腦版，不破解 LINE 協定、不需要登入資訊
+- 個人帳號自動回覆仍屬使用條款灰色地帶，**建議用擬稿模式**
+- 打開聊天室時 LINE 會把訊息標成已讀
+- LINE 電腦版改版可能讓程式讀不到畫面，遇到問題請回報
+
+## ☕ 支持開發・回報問題
+
+本工具永久免費、不鎖功能。大部分改進來自網友回報；覺得好用的話，歡迎請開發者喝杯咖啡。
+
+- ☕ [支持開發（贊助）](https://steve19860004.github.io/timeline-macrodroid-guide/support.html?app=linepc)
+- 🐞 [回報 bug](https://github.com/steve19860004/line-pc-reply/issues/new)
+- 💡 [提功能建議](https://github.com/steve19860004/line-pc-reply/issues/new)
+
+授權：GPLv3
