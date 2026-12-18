@@ -8,7 +8,7 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.1.0'
+$Version = '1.2.0'
 
 function RunMain([string]$extra, [switch]$Wait) {
   $a = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Main`" $extra"
@@ -119,9 +119,12 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
         </StackPanel></Border>
 
         <Border Style="{StaticResource Card}"><StackPanel>
-          <TextBlock Style="{StaticResource CardTitle}" Text="⑨ 設定備份（匯出／匯入）"/>
-          <WrapPanel><Button x:Name="btnExport" Content="匯出設定"/><Button x:Name="btnImport" Content="匯入設定"/></WrapPanel>
-          <TextBlock Style="{StaticResource Sub}" Text="匯出的檔案不含 Gemini Key。"/>
+          <TextBlock Style="{StaticResource CardTitle}" Text="⑨ 設定備份・與手機同步"/>
+          <TextBlock x:Name="txtDrive" Style="{StaticResource Sub}"/>
+          <WrapPanel><Button x:Name="btnCloudSave" Style="{StaticResource Primary}" Content="☁️ 備份到 Google 雲端"/><Button x:Name="btnCloudLoad" Content="☁️ 從 Google 雲端還原"/></WrapPanel>
+          <CheckBox x:Name="cbAutoCloud" Content="每次儲存設定時，自動備份到 Google 雲端"/>
+          <WrapPanel><Button x:Name="btnExport" Content="匯出成檔案"/><Button x:Name="btnImport" Content="從檔案匯入"/><Button x:Name="btnGetDrive" Content="安裝 Google 雲端硬碟電腦版"/></WrapPanel>
+          <TextBlock Style="{StaticResource Sub}" Text="手機版「LINE AI 回覆」⑨ 也能存到 Google 雲端、從同一個檔案匯入，人設、關鍵字回覆、轉真人、不回名單等設定一次兩邊通用。備份檔不含 Gemini Key。"/>
         </StackPanel></Border>
 
         <Border Style="{StaticResource Card}"><StackPanel>
@@ -146,6 +149,60 @@ function J($v) { if ($null -eq $v) { '' } else { [string]$v } }
 function ListToText($a, $sep) { (@($a) | Where-Object { $_ -ne $null -and "$_" -ne '' }) -join $sep }
 function TextToList($t) { @(($t -split '[,，、\r\n]+') | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
+# ---------- Google 雲端硬碟（電腦版）與手機共用格式 ----------
+function DriveDir {
+  $cands = @()
+  foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) { $cands += (Join-Path $d.Root '我的雲端硬碟'); $cands += (Join-Path $d.Root 'My Drive') }
+  $cands += (Join-Path $env:USERPROFILE 'Google Drive\我的雲端硬碟'); $cands += (Join-Path $env:USERPROFILE 'Google Drive\My Drive'); $cands += (Join-Path $env:USERPROFILE 'Google Drive')
+  foreach ($c in $cands) { if ($c -and (Test-Path $c)) { return $c } }
+  return $null
+}
+function CloudFile { $d = DriveDir; if (-not $d) { return $null }; $f = Join-Path $d 'LINE AI 回覆'; if (-not (Test-Path $f)) { New-Item -ItemType Directory -Path $f | Out-Null }; return (Join-Path $f 'LINE-AI-設定.json') }
+# 電腦版設定 → 手機版格式（手機匯入時只讀認得的欄位，其他保留不動）
+function ToShared($c) {
+  $kw = @(); if ($c.quick_replies) { foreach ($p in $c.quick_replies.PSObject.Properties) { $kw += "$($p.Name)=$($p.Value)" } }
+  [ordered]@{
+    v = 1; source = 'line-pc-reply'
+    persona = [string]$c.persona
+    autoSend = ($c.mode -eq 'auto')
+    onlyWhitelist = (@($c.only_reply).Count -gt 0); whitelist = @($c.only_reply)
+    blacklist = @($c.never_reply)
+    kwEnabled = ($kw.Count -gt 0); kwRules = ($kw -join "`n")
+    handoffEnabled = (@($c.handoff_keywords).Count -gt 0); handoffKeywords = (@($c.handoff_keywords) -join ',')
+    handoffAck = [bool]$c.handoff_ack; handoffAckText = [string]$c.handoff_ack; handoffMinutes = [int]$c.quiet_minutes
+    replyGuard = [bool]$c.reply_guard
+    pc = [ordered]@{ job_checklist = @($c.job_checklist); wait_seconds = $c.wait_seconds; max_per_contact_10min = $c.max_per_contact_10min; provider = $c.provider; ollama_model = $c.ollama_model }
+  }
+}
+# 手機版或電腦版格式 → 套進目前的電腦版設定
+function FromShared($o, $c) {
+  function SetP($k, $v) { if ($c.PSObject.Properties.Name -contains $k) { $c.$k = $v } else { $c | Add-Member -NotePropertyName $k -NotePropertyValue $v } }
+  $names = $o.PSObject.Properties.Name
+  if ($names -contains 'quick_replies' -or $names -contains 'ollama_model') {   # 電腦版原生格式
+    foreach ($p in $o.PSObject.Properties) { if ($p.Name -ne 'api_key') { SetP $p.Name $p.Value } }; return
+  }
+  if ($names -contains 'persona' -and $o.persona) { SetP 'persona' $o.persona }
+  if ($names -contains 'autoSend') { SetP 'mode' $(if ($o.autoSend) { 'auto' } else { 'draft' }) }
+  if ($names -contains 'whitelist') { SetP 'only_reply' $(if ($o.onlyWhitelist) { @($o.whitelist) } else { @() }) }
+  if ($names -contains 'blacklist') { SetP 'never_reply' @($o.blacklist) }
+  if ($names -contains 'kwRules') {
+    $qr = [ordered]@{}
+    foreach ($line in ([string]$o.kwRules -split '[\r\n]+')) { $i = $line.IndexOf('='); if ($i -gt 0) { $v = $line.Substring($i + 1).Trim(); foreach ($k in ($line.Substring(0, $i) -split '[,，]')) { if ($k.Trim() -and $v) { $qr[$k.Trim()] = $v } } } }
+    SetP 'quick_replies' ([pscustomobject]$qr)
+  }
+  if ($names -contains 'handoffKeywords') { SetP 'handoff_keywords' @(([string]$o.handoffKeywords -split '[,，\s]+') | Where-Object { $_ }) }
+  if ($names -contains 'handoffAckText') { SetP 'handoff_ack' $(if ($o.handoffAck -eq $false) { '' } else { [string]$o.handoffAckText }) }
+  if ($names -contains 'handoffMinutes') { SetP 'quiet_minutes' ([int]$o.handoffMinutes) }
+  if ($names -contains 'replyGuard') { SetP 'reply_guard' ([bool]$o.replyGuard) }
+  if ($names -contains 'pc' -and $o.pc) { foreach ($p in $o.pc.PSObject.Properties) { SetP $p.Name $p.Value } }
+}
+function WriteShared($path) { ((ToShared $script:Cfg) | ConvertTo-Json -Depth 6) | Set-Content -Path $path -Encoding UTF8 }
+function ReadShared($path) {
+  $o = (Get-Content -Raw -Encoding UTF8 $path).TrimStart([char]0xFEFF) | ConvertFrom-Json
+  FromShared $o $script:Cfg
+  ($script:Cfg | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
+}
+
 # ---------- 設定 → 畫面 ----------
 function LoadUi {
   $script:Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
@@ -164,6 +221,9 @@ function LoadUi {
   $ui.tbQuiet.Text = J $c.quiet_minutes
   $ui.cbGuard.IsChecked = [bool]$c.reply_guard; $ui.cbFront.IsChecked = [bool]$c.skip_when_line_in_front
   $ui.tbMax.Text = J $c.max_per_contact_10min; $ui.tbWait.Text = J $c.wait_seconds
+  $ui.cbAutoCloud.IsChecked = [bool]$c.auto_cloud_backup
+  $d = DriveDir
+  $ui.txtDrive.Text = if ($d) { "✅ 找到 Google 雲端硬碟：$d\LINE AI 回覆\LINE-AI-設定.json" } else { '⚠️ 這台電腦沒有安裝 Google 雲端硬碟電腦版，雲端備份要先安裝（下方按鈕），或用「匯出成檔案」手動上傳。' }
 }
 # ---------- 畫面 → 設定 ----------
 function SaveUi {
@@ -188,7 +248,9 @@ function SaveUi {
   SetP 'skip_when_line_in_front' ([bool]$ui.cbFront.IsChecked)
   SetP 'max_per_contact_10min' $(if ([int]::TryParse($ui.tbMax.Text, [ref]$n)) { [Math]::Max(1, $n) } else { 4 })
   SetP 'wait_seconds' $(if ([int]::TryParse($ui.tbWait.Text, [ref]$n)) { [Math]::Max(0, $n) } else { 10 })
+  SetP 'auto_cloud_backup' ([bool]$ui.cbAutoCloud.IsChecked)
   ($c | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
+  if ($c.auto_cloud_backup) { $f = CloudFile; if ($f) { try { WriteShared $f } catch {} } }
 }
 
 # ---------- 狀態 ----------
@@ -259,16 +321,25 @@ $ui.btnRun.Add_Click({
 $ui.btnOpenLog.Add_Click({ if (Test-Path $LogPath) { Start-Process notepad $LogPath } })
 $ui.btnExport.Add_Click({
   SaveUi
-  $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = '設定檔 (*.json)|*.json'; $d.FileName = 'LINE-AI-PC-設定備份.json'
-  if ($d.ShowDialog() -eq 'OK') { $c = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json; $c.api_key = ''; ($c | ConvertTo-Json -Depth 6) | Set-Content $d.FileName -Encoding UTF8; Toast '已匯出（不含 Gemini Key）。' }
+  $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = '設定檔 (*.json)|*.json'; $d.FileName = 'LINE-AI-設定.json'
+  if ($d.ShowDialog() -eq 'OK') { WriteShared $d.FileName; Toast '已匯出（不含 Gemini Key）。手機版 ⑨「從檔案匯入」也能讀這個檔案。' }
 })
 $ui.btnImport.Add_Click({
-  $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = '設定檔 (*.json)|*.json'
-  if ($d.ShowDialog() -eq 'OK') {
-    try { $n = Get-Content -Raw -Encoding UTF8 $d.FileName | ConvertFrom-Json; $n.api_key = $script:Cfg.api_key; ($n | ConvertTo-Json -Depth 6) | Set-Content $CfgPath -Encoding UTF8; LoadUi; Toast '已匯入設定。' }
-    catch { Toast '這個檔案不是正確的設定檔。' }
-  }
+  $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = '設定檔 (*.json)|*.json|所有檔案|*.*'
+  $g = DriveDir; if ($g) { $d.InitialDirectory = $g }
+  if ($d.ShowDialog() -eq 'OK') { try { ReadShared $d.FileName; LoadUi; Toast '已匯入設定（Gemini Key 保留原本的）。' } catch { Toast '這個檔案不是正確的設定檔。' } }
 })
+$ui.btnCloudSave.Add_Click({
+  SaveUi; $f = CloudFile
+  if (-not $f) { Toast '找不到 Google 雲端硬碟資料夾。請先安裝「Google 雲端硬碟電腦版」並登入，或用「匯出成檔案」。'; return }
+  WriteShared $f; Toast "已備份到 Google 雲端：`n$f`n`n手機版 ⑨ 按「從檔案匯入」，選 Google 雲端硬碟裡的「LINE AI 回覆 / LINE-AI-設定.json」就能同步。"
+})
+$ui.btnCloudLoad.Add_Click({
+  $f = CloudFile
+  if (-not $f -or -not (Test-Path $f)) { Toast '雲端上還沒有備份。可以先在手機版 ⑨ 按「存成檔案」，存到 Google 雲端硬碟的「LINE AI 回覆」資料夾，檔名 LINE-AI-設定.json。'; return }
+  try { ReadShared $f; LoadUi; Toast '已從 Google 雲端還原設定。' } catch { Toast '雲端上的檔案讀取失敗。' }
+})
+$ui.btnGetDrive.Add_Click({ Start-Process 'https://www.google.com/intl/zh-TW/drive/download/' })
 $ui.btnSupport.Add_Click({ Start-Process 'https://steve19860004.github.io/timeline-macrodroid-guide/support.html?app=linepc' })
 $ui.btnBug.Add_Click({ Start-Process 'https://github.com/steve19860004/line-pc-reply/issues/new' })
 $ui.btnIdea.Add_Click({ Start-Process 'https://github.com/steve19860004/line-pc-reply/issues/new' })

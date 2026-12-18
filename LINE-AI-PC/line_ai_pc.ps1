@@ -65,6 +65,7 @@ $DefaultCfg = [ordered]@{
   max_per_contact_10min = 4
   poll_seconds       = 4
   skip_when_line_in_front = $true     # 你正在用 LINE 時不插手
+  auto_cloud_backup  = $false         # 儲存設定時自動備份到 Google 雲端硬碟
 }
 if (-not (Test-Path $CfgPath)) {
   ($DefaultCfg | ConvertTo-Json -Depth 5) | Set-Content -Path $CfgPath -Encoding UTF8
