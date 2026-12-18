@@ -8,7 +8,7 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.2.0'
+$Version = '1.3.0'
 
 function RunMain([string]$extra, [switch]$Wait) {
   $a = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Main`" $extra"
@@ -69,6 +69,8 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
 
         <Border Style="{StaticResource Card}"><StackPanel>
           <TextBlock Style="{StaticResource CardTitle}" Text="③ 回覆模式與範圍"/>
+          <TextBlock x:Name="txtIndustry" Style="{StaticResource Sub}"/>
+          <DockPanel Margin="0,0,0,6"><Button x:Name="btnIndustry" DockPanel.Dock="Right" Content="🏷️ 套用" Margin="8,2,0,2"/><ComboBox x:Name="cbIndustry" Margin="0,2,0,2"/></DockPanel>
           <WrapPanel><RadioButton x:Name="rbDraft" GroupName="mode" Content="擬稿（放進輸入框，你按 Enter 送）"/><RadioButton x:Name="rbAuto" GroupName="mode" Content="全自動送出"/></WrapPanel>
           <TextBlock Style="{StaticResource Sub}" Text="AI 人設與口氣"/>
           <TextBox x:Name="tbPersona" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="70"/>
@@ -162,7 +164,7 @@ function CloudFile { $d = DriveDir; if (-not $d) { return $null }; $f = Join-Pat
 function ToShared($c) {
   $kw = @(); if ($c.quick_replies) { foreach ($p in $c.quick_replies.PSObject.Properties) { $kw += "$($p.Name)=$($p.Value)" } }
   [ordered]@{
-    v = 1; source = 'line-pc-reply'
+    v = 1; source = 'line-pc-reply'; industry = [string]$c.industry
     persona = [string]$c.persona
     autoSend = ($c.mode -eq 'auto')
     onlyWhitelist = (@($c.only_reply).Count -gt 0); whitelist = @($c.only_reply)
@@ -182,6 +184,7 @@ function FromShared($o, $c) {
     foreach ($p in $o.PSObject.Properties) { if ($p.Name -ne 'api_key') { SetP $p.Name $p.Value } }; return
   }
   if ($names -contains 'persona' -and $o.persona) { SetP 'persona' $o.persona }
+  if ($names -contains 'industry') { SetP 'industry' ([string]$o.industry) }
   if ($names -contains 'autoSend') { SetP 'mode' $(if ($o.autoSend) { 'auto' } else { 'draft' }) }
   if ($names -contains 'whitelist') { SetP 'only_reply' $(if ($o.onlyWhitelist) { @($o.whitelist) } else { @() }) }
   if ($names -contains 'blacklist') { SetP 'never_reply' @($o.blacklist) }
@@ -203,6 +206,37 @@ function ReadShared($path) {
   ($script:Cfg | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
 }
 
+# ---------- 行業範本（和手機版同一套）----------
+$Industries = @(
+  @{ id='general'; name='通用（個人、小店）'; ask=@('需求內容','方便聯絡或處理的時間'); ack='好的，已經通知本人，請稍等一下，會親自回覆您🙏' }
+  @{ id='onsite';  name='到府服務（冷氣、水電、清潔、搬家、修繕）'; ask=@('地址或地區','要處理的項目與狀況（可請對方傳照片）','設備品牌或數量','方便到府的時間'); ack='好的，已經通知師傅本人，請稍等一下，會親自回覆您🙏' }
+  @{ id='beauty';  name='美業（美髮、美甲、美睫、按摩）'; ask=@('想做的項目','想預約的日期與時段','有沒有指定設計師','是不是第一次來'); ack='好的，已經通知老師本人，請稍等一下，會親自回覆您💕' }
+  @{ id='food';    name='餐飲（訂位、外帶、外燴）'; ask=@('人數','日期與時間','內用或外帶','特殊需求（素食、過敏、包廂）'); ack='好的，已經通知店家，請稍等一下，會親自回覆您🙏' }
+  @{ id='class';   name='補習、家教、課程'; ask=@('學生年級或程度','想上的科目或課程','可以上課的時段','線上或實體'); ack='好的，已經通知老師本人，請稍等一下，會親自回覆您🙏' }
+  @{ id='trade';   name='買賣、網拍、二手'; ask=@('想買的商品與數量','規格或顏色','取貨或寄送方式','地區'); ack='好的，已經通知賣家本人，請稍等一下，會親自回覆您🙏' }
+  @{ id='sales';   name='業務（保險、房仲、汽車、貸款）'; ask=@('想了解的商品或物件','預算或需求重點','方便聯絡的時間'); ack='好的，已經通知本人，請稍等一下，會親自回覆您🙏' }
+)
+function IndustryPersona($i) { "你是我的 LINE AI 小幫手（行業：$($i.name)）。先自然表明是 AI 小幫手、本人看到會親自回覆。用繁體中文、親切口氣，簡短一到兩句。不知道的事不要亂編；不要報確切價格、不要承諾時間或折扣，那些留給本人。看不懂或與這個行業無關的訊息就回 SKIP。" }
+foreach ($i in $Industries) { [void]$ui.cbIndustry.Items.Add($i.name) }
+function ShowIndustry {
+  $cur = $Industries | Where-Object { $_.id -eq $script:Cfg.industry } | Select-Object -First 1
+  $ui.txtIndustry.Text = if ($cur) { "行業範本：$($cur.name)" } else { '還沒選行業範本：第一次使用建議先選一個，會自動帶入人設、要收集的資料和轉真人回覆。' }
+  if ($cur) { $ui.cbIndustry.SelectedIndex = [array]::IndexOf(@($Industries | ForEach-Object { $_.id }), $cur.id) }
+}
+$ui.btnIndustry.Add_Click({
+  $k = $ui.cbIndustry.SelectedIndex; if ($k -lt 0) { Toast '請先在左邊選一個行業。'; return }
+  $i = $Industries[$k]
+  $r = [System.Windows.MessageBox]::Show($win, "套用「$($i.name)」？`n`n會換掉：AI 人設、接案要收集的資料、轉真人時先回的那句話。`n`n關鍵字自動回、名單、Key 等其他設定不會動。", 'LINE AI 回覆', 'OKCancel', 'Question')
+  if ($r -ne 'OK') { return }
+  $ui.tbPersona.Text = IndustryPersona $i
+  $ui.tbChecklist.Text = ($i.ask -join "`r`n")
+  $ui.cbAck.IsChecked = $true; $ui.tbAck.Text = $i.ack
+  SaveUi
+  if ($script:Cfg.PSObject.Properties.Name -contains 'industry') { $script:Cfg.industry = $i.id } else { $script:Cfg | Add-Member -NotePropertyName industry -NotePropertyValue $i.id }
+  ($script:Cfg | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
+  ShowIndustry; Toast "已套用：$($i.name)"
+})
+
 # ---------- 設定 → 畫面 ----------
 function LoadUi {
   $script:Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
@@ -222,6 +256,7 @@ function LoadUi {
   $ui.cbGuard.IsChecked = [bool]$c.reply_guard; $ui.cbFront.IsChecked = [bool]$c.skip_when_line_in_front
   $ui.tbMax.Text = J $c.max_per_contact_10min; $ui.tbWait.Text = J $c.wait_seconds
   $ui.cbAutoCloud.IsChecked = [bool]$c.auto_cloud_backup
+  ShowIndustry
   $d = DriveDir
   $ui.txtDrive.Text = if ($d) { "✅ 找到 Google 雲端硬碟：$d\LINE AI 回覆\LINE-AI-設定.json" } else { '⚠️ 這台電腦沒有安裝 Google 雲端硬碟電腦版，雲端備份要先安裝（下方按鈕），或用「匯出成檔案」手動上傳。' }
 }

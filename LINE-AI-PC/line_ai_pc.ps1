@@ -52,14 +52,15 @@ $DefaultCfg = [ordered]@{
   api_key            = ''             # provider 用 gemini 時才需要
   model              = 'gemini-2.5-flash'
   mode               = 'draft'        # draft＝放進輸入框讓你按 Enter；auto＝直接送出
-  persona            = '你是冷氣師傅的 LINE 小幫手，用繁體中文、口氣親切簡短（1～3 句）。不知道的事不要亂編，說會請師傅親自回覆。不要報價、不要答應折扣或時間，這些都說師傅會確認。'
+  persona            = '你是我的 LINE AI 小幫手，用繁體中文、口氣親切簡短（1～3 句）。先表明是 AI 小幫手、本人看到會親自回覆。不知道的事不要亂編，不要報價、不要答應折扣或時間，這些都說本人會確認。'
+  industry           = ''
   only_reply         = @()            # 有填就只回這些人（名稱要完全一樣）
   never_reply        = @('LINE','LINE Pay','LINE Bank','LINE錢包','LINE商家報','LINE POINTS GAME 台灣','LINE原創市集','LINE 散步趣','LINE發票管家','Keep筆記')
   quick_replies      = [ordered]@{}   # 固定問題直接回、不用 AI，例："地址" = "我們在台北市內湖區，服務雙北"
   wait_seconds       = 10             # 客人停止打字幾秒後才回（把連續幾句合在一起看）
-  job_checklist      = @('地址或地區','冷氣台數、品牌或型號','問題狀況（不冷、漏水、異音、要安裝或保養）','方便的時間')
+  job_checklist      = @('需求內容','方便聯絡或處理的時間')
   handoff_keywords   = @('真人','專人','找老闆','太貴','便宜一點','殺價','打折','折扣','退錢','退款','客訴','投訴','取消','賠償','不滿意')
-  handoff_ack        = '好的，已經通知師傅本人，請稍等一下，會親自回覆您🙏'
+  handoff_ack        = '好的，已經通知本人，請稍等一下，會親自回覆您🙏'
   quiet_minutes      = 30
   reply_guard        = $true          # AI 提到金額、匯款、連結、保證打折 → 改擬稿
   max_per_contact_10min = 4
@@ -240,7 +241,7 @@ function RestoreFocus($prev) {
 function AskAI($title, $history) {
   $convo = ($history | ForEach-Object { if ($_.me) { "我：$($_.text)" } else { "$($title)：$($_.text)" } }) -join "`n"
   $check = (@($Cfg.job_checklist) | ForEach-Object { "・$_" }) -join "`n"
-  $prompt = "$($Cfg.persona)`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n如果對方是要叫修、安裝、保養或詢價，看看對話裡下面這些資料有沒有齊，缺的請客氣地請對方補（一次最多問兩項，已經講過的不要再問）：`n$check`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。如果對方只是客套結尾（好、謝謝、收到、貼圖）、廣告或不需要回，就只輸出 SKIP。`n`n$convo"
+  $prompt = "$($Cfg.persona)`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n如果對方有需求要處理（詢問、預約、叫修、下單等），看看對話裡下面這些資料有沒有齊，缺的請客氣地請對方補（一次最多問兩項，已經講過的不要再問）：`n$check`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。如果對方只是客套結尾（好、謝謝、收到、貼圖）、廣告或不需要回，就只輸出 SKIP。`n`n$convo"
   if ($Cfg.provider -eq 'ollama') {
     $sw = [Diagnostics.Stopwatch]::StartNew(); $a = AskOllama $prompt
     Log "（本地模型想了 $([Math]::Round($sw.Elapsed.TotalSeconds,1)) 秒）"; return $a
