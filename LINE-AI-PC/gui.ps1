@@ -8,7 +8,8 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.3.0'
+$Version = '1.4.0'
+. (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
 
 function RunMain([string]$extra, [switch]$Wait) {
   $a = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Main`" $extra"
@@ -121,7 +122,12 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
         </StackPanel></Border>
 
         <Border Style="{StaticResource Card}"><StackPanel>
-          <TextBlock Style="{StaticResource CardTitle}" Text="⑨ 設定備份・與手機同步"/>
+          <TextBlock Style="{StaticResource CardTitle}" Text="⑨ Google 帳號同步・設定備份"/>
+          <TextBlock x:Name="txtGoogle" Text="Google 帳號：未登入"/>
+          <TextBlock x:Name="txtGoogleSub" Style="{StaticResource Sub}" Text="用 Google 帳號登入後，電腦版和手機版會自動同步同一份設定。不需要裝 Google 雲端硬碟；只會存取本工具自己的設定檔，看不到你雲端硬碟裡的其他檔案。Gemini Key 不會上傳。"/>
+          <WrapPanel><Button x:Name="btnGLogin" Style="{StaticResource Primary}" Content="🔑 用 Google 帳號登入"/><Button x:Name="btnGPush" Content="⬆️ 上傳到雲端"/><Button x:Name="btnGPull" Content="⬇️ 從雲端下載"/><Button x:Name="btnGLogout" Content="登出"/></WrapPanel>
+          <CheckBox x:Name="cbGAuto" Content="自動同步（開啟時下載、儲存設定時上傳、監看中每 5 分鐘檢查一次）"/>
+          <TextBlock Style="{StaticResource Sub}" Text="────── 手動備份（用 Google 雲端硬碟電腦版資料夾或檔案）──────"/>
           <TextBlock x:Name="txtDrive" Style="{StaticResource Sub}"/>
           <WrapPanel><Button x:Name="btnCloudSave" Style="{StaticResource Primary}" Content="☁️ 備份到 Google 雲端"/><Button x:Name="btnCloudLoad" Content="☁️ 從 Google 雲端還原"/></WrapPanel>
           <CheckBox x:Name="cbAutoCloud" Content="每次儲存設定時，自動備份到 Google 雲端"/>
@@ -160,45 +166,6 @@ function DriveDir {
   return $null
 }
 function CloudFile { $d = DriveDir; if (-not $d) { return $null }; $f = Join-Path $d 'LINE AI 回覆'; if (-not (Test-Path $f)) { New-Item -ItemType Directory -Path $f | Out-Null }; return (Join-Path $f 'LINE-AI-設定.json') }
-# 電腦版設定 → 手機版格式（手機匯入時只讀認得的欄位，其他保留不動）
-function ToShared($c) {
-  $kw = @(); if ($c.quick_replies) { foreach ($p in $c.quick_replies.PSObject.Properties) { $kw += "$($p.Name)=$($p.Value)" } }
-  [ordered]@{
-    v = 1; source = 'line-pc-reply'; industry = [string]$c.industry
-    persona = [string]$c.persona
-    autoSend = ($c.mode -eq 'auto')
-    onlyWhitelist = (@($c.only_reply).Count -gt 0); whitelist = @($c.only_reply)
-    blacklist = @($c.never_reply)
-    kwEnabled = ($kw.Count -gt 0); kwRules = ($kw -join "`n")
-    handoffEnabled = (@($c.handoff_keywords).Count -gt 0); handoffKeywords = (@($c.handoff_keywords) -join ',')
-    handoffAck = [bool]$c.handoff_ack; handoffAckText = [string]$c.handoff_ack; handoffMinutes = [int]$c.quiet_minutes
-    replyGuard = [bool]$c.reply_guard
-    pc = [ordered]@{ job_checklist = @($c.job_checklist); wait_seconds = $c.wait_seconds; max_per_contact_10min = $c.max_per_contact_10min; provider = $c.provider; ollama_model = $c.ollama_model }
-  }
-}
-# 手機版或電腦版格式 → 套進目前的電腦版設定
-function FromShared($o, $c) {
-  function SetP($k, $v) { if ($c.PSObject.Properties.Name -contains $k) { $c.$k = $v } else { $c | Add-Member -NotePropertyName $k -NotePropertyValue $v } }
-  $names = $o.PSObject.Properties.Name
-  if ($names -contains 'quick_replies' -or $names -contains 'ollama_model') {   # 電腦版原生格式
-    foreach ($p in $o.PSObject.Properties) { if ($p.Name -ne 'api_key') { SetP $p.Name $p.Value } }; return
-  }
-  if ($names -contains 'persona' -and $o.persona) { SetP 'persona' $o.persona }
-  if ($names -contains 'industry') { SetP 'industry' ([string]$o.industry) }
-  if ($names -contains 'autoSend') { SetP 'mode' $(if ($o.autoSend) { 'auto' } else { 'draft' }) }
-  if ($names -contains 'whitelist') { SetP 'only_reply' $(if ($o.onlyWhitelist) { @($o.whitelist) } else { @() }) }
-  if ($names -contains 'blacklist') { SetP 'never_reply' @($o.blacklist) }
-  if ($names -contains 'kwRules') {
-    $qr = [ordered]@{}
-    foreach ($line in ([string]$o.kwRules -split '[\r\n]+')) { $i = $line.IndexOf('='); if ($i -gt 0) { $v = $line.Substring($i + 1).Trim(); foreach ($k in ($line.Substring(0, $i) -split '[,，]')) { if ($k.Trim() -and $v) { $qr[$k.Trim()] = $v } } } }
-    SetP 'quick_replies' ([pscustomobject]$qr)
-  }
-  if ($names -contains 'handoffKeywords') { SetP 'handoff_keywords' @(([string]$o.handoffKeywords -split '[,，\s]+') | Where-Object { $_ }) }
-  if ($names -contains 'handoffAckText') { SetP 'handoff_ack' $(if ($o.handoffAck -eq $false) { '' } else { [string]$o.handoffAckText }) }
-  if ($names -contains 'handoffMinutes') { SetP 'quiet_minutes' ([int]$o.handoffMinutes) }
-  if ($names -contains 'replyGuard') { SetP 'reply_guard' ([bool]$o.replyGuard) }
-  if ($names -contains 'pc' -and $o.pc) { foreach ($p in $o.pc.PSObject.Properties) { SetP $p.Name $p.Value } }
-}
 function WriteShared($path) { ((ToShared $script:Cfg) | ConvertTo-Json -Depth 6) | Set-Content -Path $path -Encoding UTF8 }
 function ReadShared($path) {
   $o = (Get-Content -Raw -Encoding UTF8 $path).TrimStart([char]0xFEFF) | ConvertFrom-Json
@@ -286,6 +253,32 @@ function SaveUi {
   SetP 'auto_cloud_backup' ([bool]$ui.cbAutoCloud.IsChecked)
   ($c | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
   if ($c.auto_cloud_backup) { $f = CloudFile; if ($f) { try { WriteShared $f } catch {} } }
+  if ((GSignedIn) -and (GLoad).auto -ne $false) { try { if (GPushIfChanged $c) { $script:GMsg = '已把設定上傳到 Google 雲端' } } catch { $script:GMsg = '上傳失敗：' + (GErrText $_.Exception.Message) }; ShowGoogle }
+}
+
+# ---------- Google 帳號同步 ----------
+$script:GMsg = ''; $script:GLoginProc = $null
+function ShowGoogle {
+  $g = GLoad; $in = [bool]$g.refresh
+  $ui.txtGoogle.Text = if ($in) { "✅ 已登入 Google：$($g.email)" + $(if ($g.last_sync) { "　（上次同步 $($g.last_sync)）" } else { '' }) } elseif ($script:GLoginProc) { '⏳ 等待你在瀏覽器完成 Google 登入…' } else { 'Google 帳號：未登入' }
+  if ($script:GMsg) { $ui.txtGoogle.Text += "`n" + $script:GMsg }
+  $ui.btnGLogin.Visibility = if ($in) { 'Collapsed' } else { 'Visible' }
+  foreach ($b in @($ui.btnGPush, $ui.btnGPull, $ui.btnGLogout, $ui.cbGAuto)) { $b.Visibility = if ($in) { 'Visible' } else { 'Collapsed' } }
+  $ui.cbGAuto.IsChecked = ($g.auto -ne $false)
+}
+function GDo([scriptblock]$work) {
+  $win.Cursor = 'Wait'
+  try { $r = @(& $work); $script:GMsg = if ($r.Count) { [string]$r[-1] } else { '' } } catch { $script:GMsg = '失敗：' + (GErrText $_.Exception.Message) } finally { $win.Cursor = $null }
+  ShowGoogle
+}
+function CheckLogin {
+  if (-not $script:GLoginProc -or -not $script:GLoginProc.HasExited) { return }
+  $script:GLoginProc = $null
+  $f = Join-Path $Here 'gdrive_login.txt'
+  $r = if (Test-Path $f) { (Get-Content -Raw -Encoding UTF8 $f).Trim() } else { '登入沒有完成' }
+  Remove-Item $f -ErrorAction SilentlyContinue
+  if ($r -ne 'OK') { $script:GMsg = $r; ShowGoogle; return }
+  GDo { if (GPullNow $CfgPath) { LoadUi; '登入成功，已套用雲端上的設定' } else { SaveUi; GPushNow $script:Cfg; '登入成功，已把電腦版設定上傳到雲端' } }
 }
 
 # ---------- 狀態 ----------
@@ -379,10 +372,23 @@ $ui.btnSupport.Add_Click({ Start-Process 'https://steve19860004.github.io/timeli
 $ui.btnBug.Add_Click({ Start-Process 'https://github.com/steve19860004/line-pc-reply/issues/new' })
 $ui.btnIdea.Add_Click({ Start-Process 'https://github.com/steve19860004/line-pc-reply/issues/new' })
 
+$ui.btnGLogin.Add_Click({
+  if ($script:GLoginProc) { return }
+  Remove-Item (Join-Path $Here 'gdrive_login.txt') -ErrorAction SilentlyContinue
+  $script:GMsg = '會打開瀏覽器：選 Google 帳號 → 勾選「雲端硬碟中的設定資料」那一格 → 按「繼續」。'
+  $script:GLoginProc = RunMain '-GoogleLogin'; ShowGoogle
+})
+$ui.btnGPush.Add_Click({ SaveUi; GDo { GPushNow $script:Cfg; '已上傳到 Google 雲端' } })
+$ui.btnGPull.Add_Click({ GDo { if (GPullNow $CfgPath) { LoadUi; '已從 Google 雲端套用設定' } else { '雲端上還沒有設定，先按「上傳到雲端」' } } })
+$ui.btnGLogout.Add_Click({ GLogout; $script:GMsg = '已登出'; ShowGoogle })
+$ui.cbGAuto.Add_Click({ $g = GLoad; GSet $g 'auto' ([bool]$ui.cbGAuto.IsChecked); GSave $g })
+
 LoadUi
+if ((GSignedIn) -and (GLoad).auto -ne $false) { try { $m = GPullIfNewer $CfgPath; if ($m) { $script:GMsg = $m; LoadUi } } catch { $script:GMsg = '同步失敗：' + (GErrText $_.Exception.Message) } }
+ShowGoogle
 Refresh
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(2)
-$timer.Add_Tick({ Refresh; CheckTest })
+$timer.Add_Tick({ Refresh; CheckTest; CheckLogin })
 $timer.Start()
 [void]$win.ShowDialog()

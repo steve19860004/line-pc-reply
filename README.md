@@ -60,6 +60,13 @@ LINE 主視窗要開著（可以放在其他視窗後面，不要關到工作列
 - 打開聊天室時 LINE 會把訊息標成已讀
 - LINE 電腦版改版可能讓程式讀不到畫面，遇到問題請回報
 
+
+## v1.4.0：用 Google 帳號登入，和手機自動同步
+
+⑨ 按「🔑 用 Google 帳號登入」，瀏覽器登入時勾選「雲端硬碟中的設定資料」。之後開啟時下載、儲存時上傳、監看中每 5 分鐘檢查一次雲端。手機版 v1.12.0 登入同一個帳號就共用同一份設定。只用 `drive.appdata` 權限，Gemini Key 不上傳。登入授權用 Windows 帳號加密存在 `gdrive.json`。
+
+給自行編譯的人：Google 用戶端 ID 不在原始碼裡，正式版由 GitHub Actions 從 Secrets（`GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`）產生 `gdrive_client.ps1`。
+
 ## ☕ 支持開發・回報問題
 
 本工具永久免費、不鎖功能。大部分改進來自網友回報；覺得好用的話，歡迎請開發者喝杯咖啡。

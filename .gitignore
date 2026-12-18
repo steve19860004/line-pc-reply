@@ -1,3 +1,6 @@
 設定.json
 紀錄.txt
 state.json
+gdrive.json
+gdrive_login.txt
+gdrive_client.ps1

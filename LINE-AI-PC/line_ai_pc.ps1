@@ -1,7 +1,7 @@
 ﻿# LINE AI 回覆 電腦版（原型）
 # 讀 LINE 電腦版的聊天列表 → 有新訊息就交給 AI → 擬稿（放進輸入框）或自動送出。
 # 不動滑鼠；處理完會把你原本在用的視窗切回前面。
-param([switch]$SelfTest, [switch]$Once, [switch]$InitConfig, [switch]$TestAI)
+param([switch]$SelfTest, [switch]$Once, [switch]$InitConfig, [switch]$TestAI, [switch]$GoogleLogin)
 
 $ErrorActionPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -82,6 +82,12 @@ function LoadCfg {
 }
 $Cfg = LoadCfg
 if ($InitConfig) { exit }
+. (Join-Path $Here 'gdrive.ps1')   # Google 帳號同步
+if ($GoogleLogin) {
+  $e = try { GLogin } catch { "登入失敗：$($_.Exception.Message)" }
+  Set-Content -Path (Join-Path $Here 'gdrive_login.txt') -Value $(if ($e) { $e } else { 'OK' }) -Encoding UTF8
+  exit
+}
 
 # ---------- 狀態（安靜期、每人次數）----------
 $State = @{ muted = @{}; sent = @{} }
@@ -426,15 +432,20 @@ if ($SelfTest) {
 # 只留一個監看程式：關掉之前開的
 try {
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
-    $_.ProcessId -ne $PID -and $_.CommandLine -match 'line_ai_pc\.ps1' -and $_.CommandLine -notmatch '-(SelfTest|TestAI|InitConfig)' } |
+    $_.ProcessId -ne $PID -and $_.CommandLine -match 'line_ai_pc\.ps1' -and $_.CommandLine -notmatch '-(SelfTest|TestAI|InitConfig|GoogleLogin)' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Log "已關閉之前開著的監看程式（$($_.ProcessId)）" }
 } catch {}
 Set-Content -Path (Join-Path $Here 'monitor.pid') -Value $PID
 $seen = @{}
 $pending = @{}      # 有新訊息、等客人打完的聊天室：名稱 → 最後變動時間
 $first = $true
+$lastCloud = [datetime]::MinValue
 while ($true) {
   try {
+    if (((Get-Date) - $lastCloud).TotalMinutes -ge 5) {     # 每 5 分鐘看一下手機有沒有改設定
+      $lastCloud = Get-Date
+      try { if ((GSignedIn) -and (GLoad).auto -ne $false) { $m = GPullIfNewer $CfgPath; if ($m) { Log "☁️ $m" } } } catch { Log "☁️ 雲端同步失敗：$(GErrText $_.Exception.Message)" }
+    }
     $Cfg = LoadCfg
     LoadMuted
     $win = FindLineWindow

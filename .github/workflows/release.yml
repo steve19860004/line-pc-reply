@@ -11,6 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Google 登入設定（從 Secrets 產生，不放進原始碼）
+        env:
+          GID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GSEC: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          printf '\xEF\xBB\xBF$GClientId = '"'"'%s'"'"'\r\n$GClientSecret = '"'"'%s'"'"'\r\n' "$GID" "$GSEC" > LINE-AI-PC/gdrive_client.ps1
       - name: Zip
         run: zip -r LINE-AI-PC.zip LINE-AI-PC
       - name: Release
@@ -18,4 +24,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" LINE-AI-PC.zip --title "LINE AI 回覆 電腦版 $TAG" --notes "下載 LINE-AI-PC.zip，解壓縮後點兩下「啟動 LINE AI 回覆.bat」。" --latest
+          gh release create "$TAG" LINE-AI-PC.zip --title "LINE AI 回覆 電腦版 $TAG" --notes "下載 LINE-AI-PC.zip，解壓縮後點兩下「LINE AI 回覆.bat」。" --latest
