@@ -1,7 +1,7 @@
 ﻿# LINE AI 回覆 電腦版（原型）
 # 讀 LINE 電腦版的聊天列表 → 有新訊息就交給 AI → 擬稿（放進輸入框）或自動送出。
 # 不動滑鼠；處理完會把你原本在用的視窗切回前面。
-param([switch]$SelfTest, [switch]$Once)
+param([switch]$SelfTest, [switch]$Once, [switch]$InitConfig, [switch]$TestAI)
 
 $ErrorActionPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -48,7 +48,7 @@ function Log($s) {
 $DefaultCfg = [ordered]@{
   provider           = 'ollama'       # ollama＝電腦上的本地模型（免費、不用 Key）；gemini＝Google 雲端
   ollama_model       = 'qwen2.5:7b'
-  ollama_url         = 'http://localhost:11434'
+  ollama_url         = 'http://127.0.0.1:11434'
   api_key            = ''             # provider 用 gemini 時才需要
   model              = 'gemini-2.5-flash'
   mode               = 'draft'        # draft＝放進輸入框讓你按 Enter；auto＝直接送出
@@ -71,18 +71,31 @@ if (-not (Test-Path $CfgPath)) {
 }
 function LoadCfg {
   $c = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
-  foreach ($k in $DefaultCfg.Keys) { if (-not ($c.PSObject.Properties.Name -contains $k)) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $DefaultCfg[$k] } }
+  $added = $false
+  foreach ($k in $DefaultCfg.Keys) { if (-not ($c.PSObject.Properties.Name -contains $k)) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $DefaultCfg[$k]; $added = $true } }
+  if (-not $c.ollama_model) { $c.ollama_model = $DefaultCfg.ollama_model; $added = $true }
+  if ($c.ollama_url -match 'localhost') { $c.ollama_url = $c.ollama_url -replace 'localhost', '127.0.0.1'; $added = $true }   # 避免 IPv6 連不到
+  if ($added) { try { ($c | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8 } catch {} }   # 舊設定檔補上新欄位
   return $c
 }
 $Cfg = LoadCfg
+if ($InitConfig) { exit }
 
 # ---------- 狀態（安靜期、每人次數）----------
 $State = @{ muted = @{}; sent = @{} }
-if (Test-Path $StatePath) {
-  try { $j = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json
-        foreach ($p in $j.muted.PSObject.Properties) { $State.muted[$p.Name] = [datetime]$p.Value } } catch {}
+function LoadMuted {
+  $m = @{}
+  if (Test-Path $StatePath) {
+    try { $j = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json
+          foreach ($p in $j.muted.PSObject.Properties) { try { $m[$p.Name] = [datetime]::Parse([string]$p.Value) } catch {} } } catch {}
+  }
+  $State.muted = $m
 }
-function SaveState { try { (@{ muted = $State.muted } | ConvertTo-Json -Depth 3) | Set-Content -Path $StatePath -Encoding UTF8 } catch {} }
+function SaveState {
+  $o = [ordered]@{}; foreach ($k in $State.muted.Keys) { $o[$k] = $State.muted[$k].ToString('o') }
+  try { (@{ muted = $o } | ConvertTo-Json -Depth 3) | Set-Content -Path $StatePath -Encoding UTF8 } catch {}
+}
+LoadMuted
 
 # ---------- 通知 ----------
 $Tray = New-Object System.Windows.Forms.NotifyIcon
@@ -106,6 +119,11 @@ function TypeName($el) { try { return $el.Current.ControlType.ProgrammaticName }
 function FindLineWindow {
   $p = Get-Process LINE -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $p) { return $null }
+  # 先直接用視窗代碼找（不用掃全部視窗，別的程式卡住也不受影響）
+  $h0 = [LW]::FindMain([uint32]$p.Id)
+  if ($h0 -ne [IntPtr]::Zero -and [LW]::IsWindowVisible($h0) -and -not [LW]::IsIconic($h0)) {
+    try { $w = $AE::FromHandle($h0); if ($w -and $w.Current.ClassName -eq 'AllInOneWindow') { return $w } } catch {}
+  }
   foreach ($w in $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
     try { if ($w.Current.ProcessId -eq $p.Id -and $w.Current.ClassName -eq 'AllInOneWindow') { return $w } } catch {}
   }
@@ -251,13 +269,27 @@ function ToTrad($t) {
 # 先把本地模型載入顯示卡記憶體，第一位客人才不用等很久
 function WarmUp {
   if ($Cfg.provider -ne 'ollama') { return }
+  if (-not (EnsureOllama)) { return }
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $body = @{ model = $Cfg.ollama_model; prompt = ''; keep_alive = '60m' } | ConvertTo-Json
   try { Invoke-RestMethod -Method Post -Uri "$($Cfg.ollama_url)/api/generate" -ContentType 'application/json' -Body $body -TimeoutSec 300 | Out-Null
         Log "本地模型已載入（$([int]$sw.Elapsed.TotalSeconds) 秒）" }
   catch { Log "本地模型載入失敗：$($_.Exception.Message)（請確認 Ollama 有開、模型有下載）" }
 }
+# Ollama 沒開 → 自動在背景打開
+function EnsureOllama {
+  try { Invoke-RestMethod -Uri "$($Cfg.ollama_url)/api/version" -TimeoutSec 3 | Out-Null; return $true } catch {}
+  $app = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
+  $cli = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
+  if (Test-Path $app) { Start-Process $app -WindowStyle Hidden }
+  elseif (Test-Path $cli) { Start-Process $cli -ArgumentList 'serve' -WindowStyle Hidden }
+  else { try { Start-Process ollama -ArgumentList 'serve' -WindowStyle Hidden } catch { Log "找不到 Ollama，請先到 ollama.com 下載安裝"; return $false } }
+  Log "Ollama 沒有開，已自動在背景打開…"
+  for ($i = 0; $i -lt 40; $i++) { Start-Sleep -Seconds 1; try { Invoke-RestMethod -Uri "$($Cfg.ollama_url)/api/version" -TimeoutSec 2 | Out-Null; return $true } catch {} }
+  Log "Ollama 打不開，請手動打開 Ollama"; return $false
+}
 function AskOllama($prompt) {
+  if (-not (EnsureOllama)) { return $null }
   $body = @{ model = $Cfg.ollama_model; stream = $false; think = $false; keep_alive = '60m'
              messages = @(@{ role = 'user'; content = $prompt })
              options = @{ temperature = 0.5; num_predict = 300 } } | ConvertTo-Json -Depth 6
@@ -269,7 +301,7 @@ function AskOllama($prompt) {
   } catch {
     $m = $_.Exception.Message
     if ($m -match 'not found' -or $m -match '404') { Log "本地模型 $($Cfg.ollama_model) 還沒下載：請在命令提示字元輸入 ollama pull $($Cfg.ollama_model)" }
-    elseif ($m -match 'connect|無法連線|actively refused|拒絕') { Log "連不到 Ollama：請先打開 Ollama（右下角要有小羊駝圖示）" }
+    elseif ($m -match 'connect|無法連線|無法連接|actively refused|拒絕') { Log "連不到 Ollama：請先打開 Ollama（右下角要有小羊駝圖示）" }
     else { Log "本地模型失敗：$m" }
     return $null
   }
@@ -360,6 +392,12 @@ function Deliver($hwnd, $box, $title, $text, $why) {
 Log "=== LINE AI 回覆 電腦版 啟動（模式：$(if ($Cfg.mode -eq 'auto') {'全自動送出'} else {'擬稿'})，AI：$(if ($Cfg.provider -eq 'ollama') {"本地模型 $($Cfg.ollama_model)"} else {"Gemini $($Cfg.model)"})）==="
 if ($Cfg.provider -ne 'ollama' -and -not $Cfg.api_key) { Log "⚠️ 設定.json 還沒填 api_key：先用固定的測試回覆" }
 
+if ($TestAI) {
+  $a = AskAI '客人' @([pscustomobject]@{ me = $false; text = '你好，請問冷氣不冷可以來看嗎？' })
+  if ($a) { Set-Content -Path (Join-Path $Here 'testai.txt') -Value $a -Encoding UTF8; Log "AI 測試回覆：$a" }
+  exit
+}
+
 WarmUp
 
 if ($SelfTest) {
@@ -383,12 +421,20 @@ if ($SelfTest) {
   $Tray.Visible = $false; exit
 }
 
+# 只留一個監看程式：關掉之前開的
+try {
+  Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
+    $_.ProcessId -ne $PID -and $_.CommandLine -match 'line_ai_pc\.ps1' -and $_.CommandLine -notmatch '-(SelfTest|TestAI|InitConfig)' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Log "已關閉之前開著的監看程式（$($_.ProcessId)）" }
+} catch {}
+Set-Content -Path (Join-Path $Here 'monitor.pid') -Value $PID
 $seen = @{}
 $pending = @{}      # 有新訊息、等客人打完的聊天室：名稱 → 最後變動時間
 $first = $true
 while ($true) {
   try {
     $Cfg = LoadCfg
+    LoadMuted
     $win = FindLineWindow
     if (-not $win) { Start-Sleep -Seconds 10; continue }
     $hwnd = [IntPtr]$win.Current.NativeWindowHandle
