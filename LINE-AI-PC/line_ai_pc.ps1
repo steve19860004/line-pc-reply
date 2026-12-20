@@ -1,7 +1,7 @@
 ﻿# LINE AI 回覆 電腦版（原型）
 # 讀 LINE 電腦版的聊天列表 → 有新訊息就交給 AI → 擬稿（放進輸入框）或自動送出。
 # 不動滑鼠；處理完會把你原本在用的視窗切回前面。
-param([switch]$SelfTest, [switch]$Once, [switch]$InitConfig, [switch]$TestAI, [switch]$GoogleLogin)
+param([switch]$SelfTest, [switch]$Once, [switch]$InitConfig, [switch]$TestAI, [switch]$GoogleLogin, [switch]$DecisionTest, [switch]$Stopped)
 
 $ErrorActionPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -67,6 +67,17 @@ $DefaultCfg = [ordered]@{
   poll_seconds       = 4
   skip_when_line_in_front = $true     # 你正在用 LINE 時不插手
   auto_cloud_backup  = $false         # 儲存設定時自動備份到 Google 雲端硬碟
+  welcome_enabled    = $false         # 新朋友第一次傳訊息 → 先回歡迎語
+  welcome_text       = '您好～我是 AI 小幫手，先幫忙了解您的需求，本人看到會親自回覆您🙏 方便先說一下需要什麼嗎？'
+  away_enabled       = $false         # 外出／忙碌模式：一律回固定訊息
+  away_text          = '目前忙碌中，看到訊息會親自回覆您🙏 急事請直接來電。'
+  decision_enabled   = $true          # 決策模型分流（Gemini Decision 2）
+  decision_tier      = ''             # paid／free：要先選才會啟用
+  decision_urgent_th = 80
+  decision_skip_th   = 85
+  decision_cats      = ''             # 空白＝預設六類
+  decision_with_local = $false        # 用本地模型時也用分流（訊息會送到 Google 分類）
+  use_customer_ctx   = $true          # 擬稿時參考手機同步過來的客人資料
 }
 if (-not (Test-Path $CfgPath)) {
   ($DefaultCfg | ConvertTo-Json -Depth 5) | Set-Content -Path $CfgPath -Encoding UTF8
@@ -83,6 +94,13 @@ function LoadCfg {
 $Cfg = LoadCfg
 if ($InitConfig) { exit }
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號同步
+. (Join-Path $Here 'decision.ps1')   # 決策模型分流、客人資料
+if ($Stopped) { try { GHeartbeat $false $false } catch {}; exit }   # 監看停止：告訴手機
+if ($DecisionTest) {
+  $rep = try { DecRunTests $Cfg } catch { "測試失敗：$($_.Exception.Message)" }
+  Set-Content -Path (Join-Path $Here 'decision_test.txt') -Value $rep -Encoding UTF8
+  exit
+}
 if ($GoogleLogin) {
   $e = try { GLogin } catch { "登入失敗：$($_.Exception.Message)" }
   Set-Content -Path (Join-Path $Here 'gdrive_login.txt') -Value $(if ($e) { $e } else { 'OK' }) -Encoding UTF8
@@ -104,6 +122,10 @@ function SaveState {
   try { (@{ muted = $o } | ConvertTo-Json -Depth 3) | Set-Content -Path $StatePath -Encoding UTF8 } catch {}
 }
 LoadMuted
+$KnownPath = Join-Path $Here 'known.json'
+$Known = New-Object 'System.Collections.Generic.HashSet[string]'
+try { foreach ($k in @(Get-Content -Raw -Encoding UTF8 $KnownPath | ConvertFrom-Json)) { [void]$Known.Add([string]$k) } } catch {}
+function SaveKnown { try { (@($Known) | ConvertTo-Json) | Set-Content -Path $KnownPath -Encoding UTF8 } catch {} }
 
 # ---------- 通知 ----------
 $Tray = New-Object System.Windows.Forms.NotifyIcon
@@ -246,8 +268,11 @@ function RestoreFocus($prev) {
 # ---------- AI ----------
 function AskAI($title, $history) {
   $convo = ($history | ForEach-Object { if ($_.me) { "我：$($_.text)" } else { "$($title)：$($_.text)" } }) -join "`n"
+  $known = if ($Cfg.use_customer_ctx) { CustomerContext $title } else { '' }
+  if ($known) { Log "「$title」找到客人紀錄，擬稿時參考" }
+  $knownTxt = if ($known) { "`n`n（以下是你在其他工具裡對這位客人的紀錄，可以自然用上，讓對方覺得你記得他；不要整段念出來、不要提到資料從哪裡來、不要編造紀錄裡沒有的事）`n$known" } else { '' }
   $check = (@($Cfg.job_checklist) | ForEach-Object { "・$_" }) -join "`n"
-  $prompt = "$($Cfg.persona)`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n如果對方有需求要處理（詢問、預約、叫修、下單等），看看對話裡下面這些資料有沒有齊，缺的請客氣地請對方補（一次最多問兩項，已經講過的不要再問）：`n$check`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。如果對方只是客套結尾（好、謝謝、收到、貼圖）、廣告或不需要回，就只輸出 SKIP。`n`n$convo"
+  $prompt = "$($Cfg.persona)`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n如果對方有需求要處理（詢問、預約、叫修、下單等），看看對話裡下面這些資料有沒有齊，缺的請客氣地請對方補（一次最多問兩項，已經講過的不要再問）：`n$check`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。如果對方只是客套結尾（好、謝謝、收到、貼圖）、廣告或不需要回，就只輸出 SKIP。$knownTxt`n`n$convo"
   if ($Cfg.provider -eq 'ollama') {
     $sw = [Diagnostics.Stopwatch]::StartNew(); $a = AskOllama $prompt
     Log "（本地模型想了 $([Math]::Round($sw.Elapsed.TotalSeconds,1)) 秒）"; return $a
@@ -323,6 +348,16 @@ function GuardWhy($reply) {
   return $null
 }
 
+$script:DecCache = @{}
+$script:Alerted = @{}   # 名稱 → 上次急件提醒時間（5 分鐘內不重複響）
+function UrgentAlert($title, $text) {
+  if ($script:Alerted.ContainsKey($title) -and ((Get-Date) - $script:Alerted[$title]).TotalMinutes -lt 5) { return }
+  $script:Alerted[$title] = Get-Date
+  try { [System.Media.SystemSounds]::Exclamation.Play() } catch {}
+  try { $Tray.ShowBalloonTip(15000, "⚠️ 急件：$title", $text, 'Warning') } catch {}
+  Log "⚠️ 急件提醒：$title"
+}
+
 # ---------- 主流程：處理一個有新訊息的聊天室 ----------
 function HandleChat($win, $hwnd, $chat) {
   $title = $chat.title
@@ -339,6 +374,16 @@ function HandleChat($win, $hwnd, $chat) {
     Log "收到「$title」：$lastText"
 
     if (-not $State.sent.ContainsKey($title)) { $State.sent[$title] = New-Object System.Collections.ArrayList }
+    # 決策模型分流（Gemini Decision 2）：失敗回 $null → 照原本流程
+    $dec = if ($script:DecCache.ContainsKey($title) -and $script:DecCache[$title].text -eq $lastText) { $script:DecCache[$title].r } else { Classify $Cfg $lastText }
+    $script:DecCache.Remove($title)
+    $decUrgent = $false; $decSkip = $false
+    if ($dec) {
+      $decUrgent = $dec.urgentP -ge ([int]$Cfg.decision_urgent_th / 100.0)
+      $decSkip = (-not $decUrgent) -and $dec.topP -ge 0.5 -and $dec.top.role -eq 'skip' -and $dec.topP -ge ([int]$Cfg.decision_skip_th / 100.0)
+      Log "「$title」分流：$($dec.label)（$($dec.ms) 毫秒）$(if ($decUrgent) {' → 急件'} elseif ($decSkip) {' → 略過'} elseif ($dec.topP -lt 0.5) {' → 沒把握，照原流程'})"
+      if ($decUrgent) { UrgentAlert $title $lastText }
+    }
     # 轉真人
     $kw = $null; foreach ($w in $Cfg.handoff_keywords) { if ($w -and $lastText -like "*$w*") { $kw = $w; break } }
     $box = FindInputBox $win
@@ -350,16 +395,32 @@ function HandleChat($win, $hwnd, $chat) {
       return
     }
 
+    $isNew = -not $Known.Contains($title)
+    if ($isNew) { [void]$Known.Add($title); SaveKnown }
+    # 外出／忙碌模式：一律回固定訊息
+    if ($Cfg.away_enabled -and $Cfg.away_text) {
+      Log "外出模式 → 「$title」回固定訊息"
+      if ($box) { Deliver $hwnd $box $title ([string]$Cfg.away_text) $null }
+      return
+    }
     # 固定問題：直接回，不用 AI
+    $hitQr = $null
     if ($Cfg.quick_replies) {
       $pairs = if ($Cfg.quick_replies -is [System.Collections.IDictionary]) { @($Cfg.quick_replies.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Key; Value = $_.Value } }) } else { @($Cfg.quick_replies.PSObject.Properties) }
-      foreach ($qr in $pairs) {
-        if ($qr.Name -and $lastText -like "*$($qr.Name)*") {
-          Log "⚡「$title」命中固定回覆「$($qr.Name)」"
-          if ($box) { Deliver $hwnd $box $title ([string]$qr.Value) $null }
-          return
-        }
-      }
+      foreach ($qr in $pairs) { if ($qr.Name -and $lastText -like "*$($qr.Name)*") { $hitQr = $qr; break } }
+    }
+    # 分流判斷是閒聊／廣告 → 略過（有關鍵字規則的照回）
+    if ($decSkip -and -not $hitQr) { Log "「$title」分流判斷為「$($dec.top.name)」，略過不回（未送 AI）"; return }
+    # 新朋友歡迎語
+    if ($isNew -and $Cfg.welcome_enabled -and $Cfg.welcome_text) {
+      Log "新朋友「$title」→ 歡迎語"
+      if ($box) { Deliver $hwnd $box $title ([string]$Cfg.welcome_text) $null }
+      return
+    }
+    if ($hitQr) {
+      Log "⚡「$title」命中固定回覆「$($hitQr.Name)」"
+      if ($box) { Deliver $hwnd $box $title ([string]$hitQr.Value) $null }
+      return
     }
 
     # 每人次數上限（防跟機器人互回）
@@ -432,7 +493,7 @@ if ($SelfTest) {
 # 只留一個監看程式：關掉之前開的
 try {
   Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object {
-    $_.ProcessId -ne $PID -and $_.CommandLine -match 'line_ai_pc\.ps1' -and $_.CommandLine -notmatch '-(SelfTest|TestAI|InitConfig|GoogleLogin)' } |
+    $_.ProcessId -ne $PID -and $_.CommandLine -match 'line_ai_pc\.ps1' -and $_.CommandLine -notmatch '-(SelfTest|TestAI|InitConfig|GoogleLogin|DecisionTest|Stopped)' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Log "已關閉之前開著的監看程式（$($_.ProcessId)）" }
 } catch {}
 Set-Content -Path (Join-Path $Here 'monitor.pid') -Value $PID
@@ -440,27 +501,48 @@ $seen = @{}
 $pending = @{}      # 有新訊息、等客人打完的聊天室：名稱 → 最後變動時間
 $first = $true
 $lastCloud = [datetime]::MinValue
+$lastBeat = [datetime]::MinValue; $beatState = ''
 while ($true) {
   try {
-    if (((Get-Date) - $lastCloud).TotalMinutes -ge 5) {     # 每 5 分鐘看一下手機有沒有改設定
+    if (((Get-Date) - $lastCloud).TotalMinutes -ge 5) {     # 每 5 分鐘看一下手機有沒有改設定、客人資料
       $lastCloud = Get-Date
       try { if ((GSignedIn) -and (GLoad).auto -ne $false) { $m = GPullIfNewer $CfgPath; if ($m) { Log "☁️ $m" } } } catch { Log "☁️ 雲端同步失敗：$(GErrText $_.Exception.Message)" }
+      try { if ((GSignedIn) -and (GPullCustomers $CustPath)) { Log "☁️ 已更新手機同步過來的客人資料" } } catch {}
     }
     $Cfg = LoadCfg
     LoadMuted
     $win = FindLineWindow
+    # 每 3 分鐘告訴手機「電腦版在監看」（找不到 LINE 時說沒在監看），手機看到就只擬稿、不重複回
+    $st = "$([bool]$win)|$($Cfg.mode)"
+    if (((Get-Date) - $lastBeat).TotalMinutes -ge 3 -or $st -ne $beatState) {
+      $lastBeat = Get-Date; $beatState = $st
+      try { GHeartbeat ([bool]$win) ($Cfg.mode -eq 'auto') } catch {}
+    }
     if (-not $win) { Start-Sleep -Seconds 10; continue }
     $hwnd = [IntPtr]$win.Current.NativeWindowHandle
     $list = ReadChatList $win
     foreach ($c in $list) {
       $key = "$($c.unread)|$($c.preview)|$($c.date)"
       $old = $seen[$c.title]; $seen[$c.title] = $key
-      if ($first) { continue }                       # 第一次只記錄現況，不回舊訊息
+      if ($first) { [void]$Known.Add($c.title); continue }   # 第一次只記錄現況，不回舊訊息；現有聊天室都不算新朋友
       if ($c.unread -le 0) { $pending.Remove($c.title); continue }
       if ($c.group) { continue }
       if ($Cfg.never_reply -contains $c.title) { continue }
       if (@($Cfg.only_reply).Count -gt 0 -and -not (@($Cfg.only_reply) -contains $c.title)) { continue }
-      if ($old -ne $key) { $pending[$c.title] = Get-Date }   # 有新訊息（或客人又多打一句）→ 重新計時
+      if ($old -ne $key) {
+        $pending[$c.title] = Get-Date                # 有新訊息（或客人又多打一句）→ 重新計時
+        # 決策分流：用聊天列表的預覽先分類，急件馬上提醒、不等客人打完
+        if ($c.preview -and -not (DecWhy $Cfg)) {
+          $r = Classify $Cfg $c.preview
+          if ($r) {
+            $script:DecCache[$c.title] = @{ text = $c.preview; r = $r }
+            if ($r.urgentP -ge ([int]$Cfg.decision_urgent_th / 100.0)) {
+              UrgentAlert $c.title $c.preview
+              $pending[$c.title] = (Get-Date).AddSeconds(-[int]$Cfg.wait_seconds)   # 急件馬上處理
+            }
+          }
+        }
+      }
     }
     # 客人停止打字超過 wait_seconds 秒的，才交給 AI（一次處理一個）
     foreach ($t in @($pending.Keys)) {
@@ -472,7 +554,7 @@ while ($true) {
       HandleChat $win $hwnd $c
       break
     }
-    if ($first) { Log "已記下目前 $($list.Count) 個聊天室，開始監看新訊息…" }
+    if ($first) { SaveKnown; Log "已記下目前 $($list.Count) 個聊天室，開始監看新訊息…" }
     $first = $false
   } catch { Log "錯誤：$($_.Exception.Message)" }
   if ($Once) { break }

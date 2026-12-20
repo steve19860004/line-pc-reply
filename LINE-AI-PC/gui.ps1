@@ -8,8 +8,10 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.4.0'
+$Version = '1.5.0'
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
+function Log($s) { }   # decision.ps1 會用到；視窗這邊不寫紀錄
+. (Join-Path $Here 'decision.ps1')  # 分流預設清單、客人資料
 
 function RunMain([string]$extra, [switch]$Wait) {
   $a = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Main`" $extra"
@@ -82,6 +84,28 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
           <TextBlock Style="{StaticResource Sub}" Text="永遠不回（逗號分隔，例如銀行、商店官方帳號）"/>
           <TextBox x:Name="tbNever" TextWrapping="Wrap"/>
           <TextBlock Style="{StaticResource Sub}" Text="群組、社群一律不回。"/>
+          <CheckBox x:Name="cbWelcome" Content="👋 新朋友第一次傳訊息，先回歡迎語"/>
+          <TextBox x:Name="tbWelcome" TextWrapping="Wrap"/>
+          <CheckBox x:Name="cbAway" Content="🚗 外出／忙碌模式（所有人一律回下面這句，不用 AI）"/>
+          <TextBox x:Name="tbAway" TextWrapping="Wrap"/>
+        </StackPanel></Border>
+
+        <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Style="{StaticResource CardTitle}" Text="🧭 決策模型分流（Gemini Decision 2）"/>
+          <TextBlock Style="{StaticResource Sub}" Text="訊息先快速分類：急件馬上響鈴提醒、優先處理；閒聊、廣告不送 AI。分類失敗或超過 2 秒，自動改用原本流程。要填 Gemini API Key（② AI 設定）。"/>
+          <CheckBox x:Name="cbDec" Content="開啟決策模型分流"/>
+          <TextBlock x:Name="txtDec" TextWrapping="Wrap"/>
+          <TextBlock Style="{StaticResource Sub}" Foreground="#E8A33D" Text="⚠️ Gemini API 免費層送出的內容，依 Google 條款可能被用來改善 Google 產品；付費層（有綁帳單）不會。請選一個才會啟用："/>
+          <WrapPanel><RadioButton x:Name="rbTierPaid" GroupName="tier" Content="我的 Key 是付費層"/><RadioButton x:Name="rbTierFree" GroupName="tier" Content="用免費層（了解風險）"/></WrapPanel>
+          <CheckBox x:Name="cbDecLocal" Content="用本地模型回覆時也用分流（訊息會送到 Google 分類）"/>
+          <WrapPanel>
+            <TextBlock Text="急件門檻 %" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="tbDecUrg" Width="60"/>
+            <TextBlock Text="　略過門檻 %" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBox x:Name="tbDecSkip" Width="60"/>
+          </WrapPanel>
+          <TextBlock Style="{StaticResource Sub}" Text="分類清單（每行：名稱｜急件／回覆／略過｜說明）"/>
+          <TextBox x:Name="tbDecCats" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="90"/>
+          <WrapPanel><Button x:Name="btnDecReset" Content="還原預設六類"/><Button x:Name="btnDecTest" Content="🧪 跑 30 則驗收測試"/></WrapPanel>
+          <TextBlock x:Name="txtDecStats" Style="{StaticResource Sub}"/>
         </StackPanel></Border>
 
         <Border Style="{StaticResource Card}"><StackPanel>
@@ -127,6 +151,9 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
           <TextBlock x:Name="txtGoogleSub" Style="{StaticResource Sub}" Text="用 Google 帳號登入後，電腦版和手機版會自動同步同一份設定。不需要裝 Google 雲端硬碟；只會存取本工具自己的設定檔，看不到你雲端硬碟裡的其他檔案。Gemini Key 不會上傳。"/>
           <WrapPanel><Button x:Name="btnGLogin" Style="{StaticResource Primary}" Content="🔑 用 Google 帳號登入"/><Button x:Name="btnGPush" Content="⬆️ 上傳到雲端"/><Button x:Name="btnGPull" Content="⬇️ 從雲端下載"/><Button x:Name="btnGLogout" Content="登出"/></WrapPanel>
           <CheckBox x:Name="cbGAuto" Content="自動同步（開啟時下載、儲存設定時上傳、監看中每 5 分鐘檢查一次）"/>
+          <CheckBox x:Name="cbCust" Content="擬稿時參考手機同步過來的客人資料（冷氣師傅助手等）"/>
+          <TextBlock x:Name="txtCust" Style="{StaticResource Sub}"/>
+          <TextBlock Style="{StaticResource Sub}" Text="電腦版監看中、而且是「全自動送出」時，會告訴手機版（同一個 Google 帳號）改成只擬稿，避免同一則回兩次。"/>
           <TextBlock Style="{StaticResource Sub}" Text="────── 手動備份（用 Google 雲端硬碟電腦版資料夾或檔案）──────"/>
           <TextBlock x:Name="txtDrive" Style="{StaticResource Sub}"/>
           <WrapPanel><Button x:Name="btnCloudSave" Style="{StaticResource Primary}" Content="☁️ 備份到 Google 雲端"/><Button x:Name="btnCloudLoad" Content="☁️ 從 Google 雲端還原"/></WrapPanel>
@@ -223,6 +250,15 @@ function LoadUi {
   $ui.cbGuard.IsChecked = [bool]$c.reply_guard; $ui.cbFront.IsChecked = [bool]$c.skip_when_line_in_front
   $ui.tbMax.Text = J $c.max_per_contact_10min; $ui.tbWait.Text = J $c.wait_seconds
   $ui.cbAutoCloud.IsChecked = [bool]$c.auto_cloud_backup
+  $ui.cbWelcome.IsChecked = [bool]$c.welcome_enabled; $ui.tbWelcome.Text = J $c.welcome_text
+  $ui.cbAway.IsChecked = [bool]$c.away_enabled; $ui.tbAway.Text = J $c.away_text
+  $ui.cbDec.IsChecked = [bool]$c.decision_enabled
+  $ui.rbTierPaid.IsChecked = ($c.decision_tier -eq 'paid'); $ui.rbTierFree.IsChecked = ($c.decision_tier -eq 'free')
+  $ui.cbDecLocal.IsChecked = [bool]$c.decision_with_local
+  $ui.tbDecUrg.Text = J $c.decision_urgent_th; $ui.tbDecSkip.Text = J $c.decision_skip_th
+  $ui.tbDecCats.Text = if ($c.decision_cats) { [string]$c.decision_cats } else { $DecDefaultCats.Trim() }
+  $ui.cbCust.IsChecked = ($c.use_customer_ctx -ne $false)
+  ShowDec
   ShowIndustry
   $d = DriveDir
   $ui.txtDrive.Text = if ($d) { "✅ 找到 Google 雲端硬碟：$d\LINE AI 回覆\LINE-AI-設定.json" } else { '⚠️ 這台電腦沒有安裝 Google 雲端硬碟電腦版，雲端備份要先安裝（下方按鈕），或用「匯出成檔案」手動上傳。' }
@@ -251,9 +287,39 @@ function SaveUi {
   SetP 'max_per_contact_10min' $(if ([int]::TryParse($ui.tbMax.Text, [ref]$n)) { [Math]::Max(1, $n) } else { 4 })
   SetP 'wait_seconds' $(if ([int]::TryParse($ui.tbWait.Text, [ref]$n)) { [Math]::Max(0, $n) } else { 10 })
   SetP 'auto_cloud_backup' ([bool]$ui.cbAutoCloud.IsChecked)
+  SetP 'welcome_enabled' ([bool]$ui.cbWelcome.IsChecked); SetP 'welcome_text' $ui.tbWelcome.Text.Trim()
+  SetP 'away_enabled' ([bool]$ui.cbAway.IsChecked); SetP 'away_text' $ui.tbAway.Text.Trim()
+  SetP 'decision_enabled' ([bool]$ui.cbDec.IsChecked)
+  SetP 'decision_tier' $(if ($ui.rbTierPaid.IsChecked) { 'paid' } elseif ($ui.rbTierFree.IsChecked) { 'free' } else { '' })
+  SetP 'decision_with_local' ([bool]$ui.cbDecLocal.IsChecked)
+  SetP 'decision_urgent_th' $(if ([int]::TryParse($ui.tbDecUrg.Text, [ref]$n)) { [Math]::Min(99, [Math]::Max(30, $n)) } else { 80 })
+  SetP 'decision_skip_th' $(if ([int]::TryParse($ui.tbDecSkip.Text, [ref]$n)) { [Math]::Min(99, [Math]::Max(30, $n)) } else { 85 })
+  SetP 'decision_cats' $(if ($ui.tbDecCats.Text.Trim() -eq $DecDefaultCats.Trim()) { '' } else { $ui.tbDecCats.Text.Trim() })
+  SetP 'use_customer_ctx' ([bool]$ui.cbCust.IsChecked)
   ($c | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
   if ($c.auto_cloud_backup) { $f = CloudFile; if ($f) { try { WriteShared $f } catch {} } }
   if ((GSignedIn) -and (GLoad).auto -ne $false) { try { if (GPushIfChanged $c) { $script:GMsg = '已把設定上傳到 Google 雲端' } } catch { $script:GMsg = '上傳失敗：' + (GErrText $_.Exception.Message) }; ShowGoogle }
+}
+
+# ---------- 決策分流狀態 ----------
+function ShowDec {
+  $why = DecWhy $script:Cfg
+  $ui.txtDec.Text = if ($why) { "狀態：暫停 — $why" } else { '狀態：運作中 ✓' }
+  $ui.txtDec.Foreground = $Brush.ConvertFromString($(if ($why) { '#E06C6C' } else { '#7FD48A' }))
+  $st = DecStats; $m = (Get-Date).ToString('yyyyMM')
+  $n = [long]$st."n_$m"; $f = [long]$st."fail_$m"; $avg = if ([long]$st.ms_n) { [int]([long]$st.ms_sum / [long]$st.ms_n) } else { 0 }
+  $ui.txtDecStats.Text = "本月分流呼叫：約 $n 次（失敗 $f 次）・平均 $avg 毫秒。分類結果寫在 ⑧ 最近事件。"
+  $cp = Join-Path $Here 'customers.json'
+  $ui.txtCust.Text = if (Test-Path $cp) { try { $k = @((Get-Content -Raw -Encoding UTF8 $cp | ConvertFrom-Json).customers.PSObject.Properties).Count; "已從手機同步 $k 位客人的資料（$((Get-Item $cp).LastWriteTime.ToString('M/d HH:mm'))）" } catch { '' } } else { '還沒有客人資料：手機版要登入同一個 Google 帳號，並在 ⑨ 打開「把客人資料同步給電腦版」。' }
+}
+$script:DecProc = $null
+function CheckDecTest {
+  if (-not $script:DecProc -or -not $script:DecProc.HasExited) { return }
+  $script:DecProc = $null; $ui.btnDecTest.Content = '🧪 跑 30 則驗收測試'
+  $f = Join-Path $Here 'decision_test.txt'
+  $rep = if (Test-Path $f) { (Get-Content -Raw -Encoding UTF8 $f).Trim() } else { '測試沒有完成，請看 ⑧ 最近事件' }
+  [System.Windows.MessageBox]::Show($win, $rep, '決策分流驗收結果', 'OK', 'Information') | Out-Null
+  ShowDec
 }
 
 # ---------- Google 帳號同步 ----------
@@ -342,7 +408,7 @@ $ui.btnUnmute.Add_Click({
 })
 $ui.btnRun.Add_Click({
   $m = MonitorProc
-  if ($m) { Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue; Remove-Item $PidPath -ErrorAction SilentlyContinue }
+  if ($m) { Stop-Process -Id $m.Id -Force -ErrorAction SilentlyContinue; Remove-Item $PidPath -ErrorAction SilentlyContinue; RunMain '-Stopped' | Out-Null }
   else { SaveUi; RunMain '' | Out-Null; Start-Sleep -Milliseconds 800 }
   Refresh
 })
@@ -372,6 +438,16 @@ $ui.btnSupport.Add_Click({ Start-Process 'https://steve19860004.github.io/timeli
 $ui.btnBug.Add_Click({ Start-Process 'https://github.com/steve19860004/line-pc-reply/issues/new' })
 $ui.btnIdea.Add_Click({ Start-Process 'https://github.com/steve19860004/line-pc-reply/issues/new' })
 
+$ui.btnDecReset.Add_Click({ $ui.tbDecCats.Text = $DecDefaultCats.Trim() })
+$ui.btnDecTest.Add_Click({
+  if ($script:DecProc) { return }
+  SaveUi; ShowDec
+  $why = DecWhy $script:Cfg
+  if (-not $script:Cfg.api_key) { Toast '要先在 ② AI 設定填 Gemini API Key。'; return }
+  Remove-Item (Join-Path $Here 'decision_test.txt') -ErrorAction SilentlyContinue
+  $ui.btnDecTest.Content = '測試中…（約 30 秒）'
+  $script:DecProc = RunMain '-DecisionTest'
+})
 $ui.btnGLogin.Add_Click({
   if ($script:GLoginProc) { return }
   Remove-Item (Join-Path $Here 'gdrive_login.txt') -ErrorAction SilentlyContinue
@@ -389,6 +465,6 @@ ShowGoogle
 Refresh
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(2)
-$timer.Add_Tick({ Refresh; CheckTest; CheckLogin })
+$timer.Add_Tick({ Refresh; CheckTest; CheckLogin; CheckDecTest })
 $timer.Start()
 [void]$win.ShowDialog()

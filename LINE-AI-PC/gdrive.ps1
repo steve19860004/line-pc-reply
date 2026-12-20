@@ -156,6 +156,10 @@ function ToShared($c) {
     handoffEnabled = (@($c.handoff_keywords).Count -gt 0); handoffKeywords = (@($c.handoff_keywords) -join ',')
     handoffAck = [bool]$c.handoff_ack; handoffAckText = [string]$c.handoff_ack; handoffMinutes = [int]$c.quiet_minutes
     replyGuard = [bool]$c.reply_guard
+    welcomeEnabled = [bool]$c.welcome_enabled; welcomeText = [string]$c.welcome_text
+    awayEnabled = [bool]$c.away_enabled; awayText = [string]$c.away_text
+    decisionEnabled = [bool]$c.decision_enabled; decisionTier = [string]$c.decision_tier
+    decisionUrgentTh = [int]$c.decision_urgent_th; decisionSkipTh = [int]$c.decision_skip_th; decisionCats = [string]$c.decision_cats
     pc = [ordered]@{ job_checklist = @($c.job_checklist); wait_seconds = $c.wait_seconds; max_per_contact_10min = $c.max_per_contact_10min; provider = $c.provider; ollama_model = $c.ollama_model }
   }
 }
@@ -179,6 +183,15 @@ function FromShared($o, $c) {
   if ($names -contains 'handoffAckText') { SetP 'handoff_ack' $(if ($o.handoffAck -eq $false) { '' } else { [string]$o.handoffAckText }) }
   if ($names -contains 'handoffMinutes') { SetP 'quiet_minutes' ([int]$o.handoffMinutes) }
   if ($names -contains 'replyGuard') { SetP 'reply_guard' ([bool]$o.replyGuard) }
+  if ($names -contains 'welcomeEnabled') { SetP 'welcome_enabled' ([bool]$o.welcomeEnabled) }
+  if ($names -contains 'welcomeText' -and $o.welcomeText) { SetP 'welcome_text' ([string]$o.welcomeText) }
+  if ($names -contains 'awayEnabled') { SetP 'away_enabled' ([bool]$o.awayEnabled) }
+  if ($names -contains 'awayText' -and $o.awayText) { SetP 'away_text' ([string]$o.awayText) }
+  if ($names -contains 'decisionEnabled') { SetP 'decision_enabled' ([bool]$o.decisionEnabled) }
+  if ($names -contains 'decisionTier') { SetP 'decision_tier' ([string]$o.decisionTier) }
+  if ($names -contains 'decisionUrgentTh') { SetP 'decision_urgent_th' ([int]$o.decisionUrgentTh) }
+  if ($names -contains 'decisionSkipTh') { SetP 'decision_skip_th' ([int]$o.decisionSkipTh) }
+  if ($names -contains 'decisionCats' -and $o.decisionCats) { SetP 'decision_cats' ([string]$o.decisionCats) }
   if ($names -contains 'pc' -and $o.pc) { foreach ($p in $o.pc.PSObject.Properties) { SetP $p.Name $p.Value } }
 }
 function GHash($c) {
@@ -221,4 +234,45 @@ function GErrText($e) {
   if ($m -match 'GOOGLE_HTTP_403') { return 'Google 拒絕存取（403），請重新登入或稍後再試' }
   if ($m -match 'GOOGLE_HTTP_(\d+)') { return "Google 雲端錯誤 $($Matches[1])" }
   return $m
+}
+
+# ---------- 其他檔案：電腦版在線狀態、客人資料 ----------
+$GAliveFile = 'LINE-AI-pc-alive.json'
+$GCustFile = 'LINE-AI-customers.json'
+function GFindName($tk, $name) {
+  $q = GEnc "name='$name' and trashed=false"
+  $r = GHttp 'GET' "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=$q&fields=files(id,modifiedTime)&orderBy=modifiedTime%20desc" $tk $null $null | ConvertFrom-Json
+  $f = @($r.files) | Select-Object -First 1
+  if (-not $f) { return $null }
+  return [pscustomobject]@{ id = $f.id; modified = ([datetime]$f.modifiedTime).ToUniversalTime().Ticks }
+}
+function GPutFile($name, [string]$content) {
+  $tk = GToken; $r = GFindName $tk $name
+  $body = [Text.Encoding]::UTF8.GetBytes($content)
+  if ($r) { [void](GHttp 'PATCH' "https://www.googleapis.com/upload/drive/v3/files/$($r.id)?uploadType=media" $tk 'application/json; charset=utf-8' $body); return }
+  $b = 'lineai' + (GRand 8)
+  $meta = '{"name":"' + $name + '","parents":["appDataFolder"]}'
+  $pre = [Text.Encoding]::UTF8.GetBytes("--$b`r`nContent-Type: application/json; charset=UTF-8`r`n`r`n$meta`r`n--$b`r`nContent-Type: application/json`r`n`r`n")
+  $post = [Text.Encoding]::UTF8.GetBytes("`r`n--$b--`r`n")
+  $all = New-Object byte[] ($pre.Length + $body.Length + $post.Length)
+  [Array]::Copy($pre, 0, $all, 0, $pre.Length); [Array]::Copy($body, 0, $all, $pre.Length, $body.Length); [Array]::Copy($post, 0, $all, $pre.Length + $body.Length, $post.Length)
+  [void](GHttp 'POST' 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart' $tk "multipart/related; boundary=$b" $all)
+}
+# 告訴手機：電腦版正在監看（alive）、是不是全自動（auto）。手機看到就只擬稿，避免重複回。
+function GHeartbeat([bool]$alive, [bool]$auto) {
+  if (-not (GSignedIn)) { return }
+  $o = [ordered]@{ alive = $alive; auto = $auto; at = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()); host = $env:COMPUTERNAME }
+  GPutFile $GAliveFile ($o | ConvertTo-Json -Compress)
+}
+# 下載手機同步過來的客人資料（有更新才下載），存成本機 customers.json
+function GPullCustomers([string]$localPath) {
+  if (-not (GSignedIn)) { return $false }
+  $tk = GToken; $r = GFindName $tk $GCustFile
+  if (-not $r) { return $false }
+  $g = GLoad
+  if ((Test-Path $localPath) -and $r.modified -le [long]$g.cust_seen) { return $false }
+  $raw = (GHttp 'GET' "https://www.googleapis.com/drive/v3/files/$($r.id)?alt=media" $tk $null $null).TrimStart([char]0xFEFF)
+  [IO.File]::WriteAllText($localPath, $raw, (New-Object Text.UTF8Encoding($false)))
+  $g = GLoad; GSet $g 'cust_seen' $r.modified; GSave $g
+  return $true
 }

@@ -4,3 +4,7 @@ state.json
 gdrive.json
 gdrive_login.txt
 gdrive_client.ps1
+known.json
+customers.json
+decision_stats.json
+decision_test.txt
