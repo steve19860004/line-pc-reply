@@ -8,7 +8,7 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.5.2'
+$Version = '1.6.0'
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
 function Log($s) { }   # decision.ps1 會用到；視窗這邊不寫紀錄
 . (Join-Path $Here 'decision.ps1')  # 分流預設清單、客人資料
@@ -153,7 +153,7 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
           <CheckBox x:Name="cbGAuto" Content="自動同步（開啟時下載、儲存設定時上傳、監看中每 5 分鐘檢查一次）"/>
           <CheckBox x:Name="cbCust" Content="擬稿時參考手機同步過來的客人資料（冷氣師傅助手等）"/>
           <TextBlock x:Name="txtCust" Style="{StaticResource Sub}"/>
-          <TextBlock Style="{StaticResource Sub}" Text="電腦版監看中、而且是「全自動送出」時，會告訴手機版（同一個 Google 帳號）改成只擬稿，避免同一則回兩次。"/>
+          <TextBlock Style="{StaticResource Sub}" Text="和手機版分工（要登入同一個 Google 帳號）：電腦先回，電腦沒回成才由手機補位，避免同一則回兩次。「全自動送出／擬稿」每台裝置各自設定，不會同步。"/>
           <TextBlock Style="{StaticResource Sub}" Text="────── 手動備份（用 Google 雲端硬碟電腦版資料夾或檔案）──────"/>
           <TextBlock x:Name="txtDrive" Style="{StaticResource Sub}"/>
           <WrapPanel><Button x:Name="btnCloudSave" Style="{StaticResource Primary}" Content="☁️ 備份到 Google 雲端"/><Button x:Name="btnCloudLoad" Content="☁️ 從 Google 雲端還原"/></WrapPanel>

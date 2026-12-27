@@ -127,7 +127,7 @@ function GUpload($shared) {
   $m = [ordered]@{}
   if ($r) { try { $old = GDownloadRaw $tk $r.id | ConvertFrom-Json; foreach ($p in $old.PSObject.Properties) { $m[$p.Name] = $p.Value } } catch {} }
   foreach ($k in $shared.Keys) { $m[$k] = $shared[$k] }
-  $m.Remove('apiKey'); $m['updatedBy'] = 'pc'; $m['updatedAt'] = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
+  $m.Remove('apiKey'); $m.Remove('autoSend'); $m['updatedBy'] = 'pc'; $m['updatedAt'] = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())
   $body = [Text.Encoding]::UTF8.GetBytes(($m | ConvertTo-Json -Depth 8))
   if ($r) {
     $res = GHttp 'PATCH' "https://www.googleapis.com/upload/drive/v3/files/$($r.id)?uploadType=media&fields=modifiedTime" $tk 'application/json; charset=utf-8' $body
@@ -149,7 +149,6 @@ function ToShared($c) {
   [ordered]@{
     v = 1; source = 'line-pc-reply'; industry = [string]$c.industry
     persona = [string]$c.persona
-    autoSend = ($c.mode -eq 'auto')
     onlyWhitelist = (@($c.only_reply).Count -gt 0); whitelist = @($c.only_reply)
     blacklist = @($c.never_reply)
     kwEnabled = ($kw.Count -gt 0); kwRules = ($kw -join "`n")
@@ -171,7 +170,7 @@ function FromShared($o, $c) {
   }
   if ($names -contains 'persona' -and $o.persona) { SetP 'persona' $o.persona }
   if ($names -contains 'industry') { SetP 'industry' ([string]$o.industry) }
-  if ($names -contains 'autoSend') { SetP 'mode' $(if ($o.autoSend) { 'auto' } else { 'draft' }) }
+  # 「全自動／擬稿」是每台裝置自己的，不同步（以前手機關掉自動送出，電腦也會跟著變擬稿）
   function CleanList($v) { return ,[object[]]@(@($v) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -ne 'null' }) }
   if ($names -contains 'whitelist') { SetP 'only_reply' $(if ($o.onlyWhitelist) { CleanList $o.whitelist } else { @() }) }
   if ($names -contains 'blacklist') { SetP 'never_reply' (CleanList $o.blacklist) }
@@ -260,10 +259,28 @@ function GPutFile($name, [string]$content) {
   [void](GHttp 'POST' 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart' $tk "multipart/related; boundary=$b" $all)
 }
 # 告訴手機：電腦版正在監看（alive）、是不是全自動（auto）。手機看到就只擬稿，避免重複回。
+# 同一個檔案也記「最近處理過哪些對話」（只存雜湊值，沒有姓名和內容）：done 已處理、handoff 要本人回、draft 擬稿、busy 本人正在用 LINE、fail 沒回成
+$ClaimPath = Join-Path $Here 'claims.json'
+function GKey([string]$s) {
+  $n = (-join @($s.ToCharArray() | Where-Object { [char]::IsLetterOrDigit($_) })).ToLowerInvariant()
+  if (-not $n) { $n = $s.Trim() }
+  (([BitConverter]::ToString([Security.Cryptography.MD5]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($n)))) -replace '-', '').ToLowerInvariant()
+}
+function GNow { [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) }
+function GClaims {
+  $m = [ordered]@{}; $cut = (GNow) - 1800000
+  try { $o = Get-Content -Raw -Encoding UTF8 $ClaimPath -ErrorAction Stop | ConvertFrom-Json
+    foreach ($p in $o.PSObject.Properties) { if ([long]$p.Value.at -gt $cut) { $m[$p.Name] = $p.Value } } } catch {}
+  return $m
+}
+function GAddClaim([string]$title, [string]$text, [long]$at, [string]$r) {
+  $m = GClaims; $m[(GKey $title)] = [ordered]@{ at = $at; m = (GKey $text); r = $r }
+  ($m | ConvertTo-Json -Depth 4) | Set-Content -Path $ClaimPath -Encoding UTF8
+}
 function GHeartbeat([bool]$alive, [bool]$auto) {
   if (-not (GSignedIn)) { return }
-  $o = [ordered]@{ alive = $alive; auto = $auto; at = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()); host = $env:COMPUTERNAME }
-  GPutFile $GAliveFile ($o | ConvertTo-Json -Compress)
+  $o = [ordered]@{ alive = $alive; auto = $auto; at = [long]([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()); host = $env:COMPUTERNAME; items = (GClaims) }
+  GPutFile $GAliveFile ($o | ConvertTo-Json -Compress -Depth 5)
 }
 # 下載手機同步過來的客人資料（有更新才下載），存成本機 customers.json
 function GPullCustomers([string]$localPath) {

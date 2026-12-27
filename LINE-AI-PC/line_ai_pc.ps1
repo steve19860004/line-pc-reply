@@ -362,16 +362,19 @@ function UrgentAlert($title, $text) {
 # ---------- 主流程：處理一個有新訊息的聊天室 ----------
 function HandleChat($win, $hwnd, $chat) {
   $title = $chat.title
-  if ($State.muted.ContainsKey($title) -and $State.muted[$title] -gt (Get-Date)) { Log "「$title」真人接手中（安靜到 $($State.muted[$title].ToString('HH:mm'))），AI 不插話"; return }
+  $script:Result = 'fail'; $script:ReadAt = GNow; $script:ReadText = [string]$chat.preview; $script:Win = $win   # 給手機看的處理結果
+  if ($State.muted.ContainsKey($title) -and $State.muted[$title] -gt (Get-Date)) { Log "「$title」真人接手中（安靜到 $($State.muted[$title].ToString('HH:mm'))），AI 不插話"; $script:Result = 'done'; return }
   $prev = [LW]::GetForegroundWindow()
   try {
     if (-not (OpenChat $win $chat)) { Log "「$title」打不開對話，略過"; return }
+    $script:ReadAt = GNow
     $msgs = @(ReadMessages $win $title)
     if ($msgs.Count -eq 0) { Log "「$title」讀不到訊息內容，略過"; return }
     # 最後一則是我傳的 → 不用回
-    if ($msgs[-1].me) { Log "「$title」最後一則是你自己傳的，不回"; return }
+    if ($msgs[-1].me) { Log "「$title」最後一則是你自己傳的，不回"; $script:Result = 'done'; return }
     $newIn = @(); for ($k = $msgs.Count - 1; $k -ge 0 -and -not $msgs[$k].me; $k--) { $newIn = ,$msgs[$k] + $newIn }
     $lastText = ($newIn | ForEach-Object { $_.text }) -join ' / '
+    $script:ReadText = [string]$newIn[-1].text
     Log "收到「$title」：$lastText"
 
     if (-not $State.sent.ContainsKey($title)) { $State.sent[$title] = New-Object System.Collections.ArrayList }
@@ -393,6 +396,7 @@ function HandleChat($win, $hwnd, $chat) {
       if ($Cfg.quiet_minutes -gt 0) { $State.muted[$title] = (Get-Date).AddMinutes($Cfg.quiet_minutes); SaveState }
       Log "🙋「$title」要你親自處理（關鍵字「$kw」），AI 安靜 $($Cfg.quiet_minutes) 分鐘"
       if ($Cfg.handoff_ack -and $box) { Deliver $hwnd $box $title $Cfg.handoff_ack $null }
+      $script:Result = 'handoff'
       return
     }
 
@@ -411,7 +415,7 @@ function HandleChat($win, $hwnd, $chat) {
       foreach ($qr in $pairs) { if ($qr.Name -and $lastText -like "*$($qr.Name)*") { $hitQr = $qr; break } }
     }
     # 分流判斷是閒聊／廣告 → 略過（有關鍵字規則的照回）
-    if ($decSkip -and -not $hitQr) { Log "「$title」分流判斷為「$($dec.top.name)」，略過不回（未送 AI）"; return }
+    if ($decSkip -and -not $hitQr) { Log "「$title」分流判斷為「$($dec.top.name)」，略過不回（未送 AI）"; $script:Result = 'done'; return }
     # 新朋友歡迎語
     if ($isNew -and $Cfg.welcome_enabled -and $Cfg.welcome_text) {
       Log "新朋友「$title」→ 歡迎語"
@@ -432,7 +436,7 @@ function HandleChat($win, $hwnd, $chat) {
     $hist = @($msgs | Select-Object -Last 12)
     $ans = AskAI $title $hist
     if (-not $ans) { return }
-    if ($ans -match '^\s*SKIP\s*$') { Log "「$title」AI 判斷不用回"; return }
+    if ($ans -match '^\s*SKIP\s*$') { Log "「$title」AI 判斷不用回"; $script:Result = 'done'; return }
     $why = GuardWhy $ans
     if (-not $why -and $recent.Count -ge $Cfg.max_per_contact_10min) { $why = "10 分鐘內已自動回 $($recent.Count) 次，疑似跟機器人互回" }
     if (-not $box) { Log "找不到輸入框，略過"; return }
@@ -442,6 +446,11 @@ function HandleChat($win, $hwnd, $chat) {
   }
 }
 function Deliver($hwnd, $box, $title, $text, $why) {
+  if (-not (HeaderHas $script:Win $title)) { Log "「$title」視窗已經換到別的對話，為免送錯人，這次不送"; $script:Result = 'fail'; return }
+  # 送出前再看一次：AI 在想的時候，手機或你本人可能已經回了
+  $again = @(ReadMessages $script:Win $title)
+  if ($again.Count -gt 0 -and $again[-1].me) { Log "「$title」已經有人回了（手機或你本人），電腦不重複回"; $script:Result = 'done'; return }
+  $script:Result = 'draft'
   SetInput $box $text
   Start-Sleep -Milliseconds 300
   if ($Cfg.mode -eq 'auto' -and -not $why) {
@@ -449,6 +458,7 @@ function Deliver($hwnd, $box, $title, $text, $why) {
     Start-Sleep -Milliseconds 1200
     if ((GetInput $box) -eq '') {
       [void]$State.sent[$title].Add((Get-Date))
+      $script:Result = 'done'
       Log "✅ 已自動回「$title」：$text"
     } else { Log "⚠️「$title」送出沒成功，已留在輸入框：$text"; Notify "LINE AI 擬稿：$title" $text }
   } else {
@@ -503,6 +513,11 @@ $pending = @{}      # 有新訊息、等客人打完的聊天室：名稱 → �
 $first = $true
 $lastCloud = [datetime]::MinValue
 $lastBeat = [datetime]::MinValue; $beatState = ''
+$busySaid = @{}; $script:BeatBad = $false
+function Beat([bool]$alive) {
+  try { GHeartbeat $alive ($Cfg.mode -eq 'auto'); if ($script:BeatBad) { $script:BeatBad = $false; Log '☁️ 已恢復和手機版的分工' } }
+  catch { if (-not $script:BeatBad) { $script:BeatBad = $true; Log "☁️ 沒辦法通知手機版（$(GErrText $_.Exception.Message)），手機可能會補位回覆" } }
+}
 while ($true) {
   try {
     if (((Get-Date) - $lastCloud).TotalMinutes -ge 5) {     # 每 5 分鐘看一下手機有沒有改設定、客人資料
@@ -517,7 +532,7 @@ while ($true) {
     $st = "$([bool]$win)|$($Cfg.mode)"
     if (((Get-Date) - $lastBeat).TotalMinutes -ge 3 -or $st -ne $beatState) {
       $lastBeat = Get-Date; $beatState = $st
-      try { GHeartbeat ([bool]$win) ($Cfg.mode -eq 'auto') } catch {}
+      Beat ([bool]$win)
     }
     if (-not $win) { Start-Sleep -Seconds 10; continue }
     $hwnd = [IntPtr]$win.Current.NativeWindowHandle
@@ -550,9 +565,15 @@ while ($true) {
       if (((Get-Date) - $pending[$t]).TotalSeconds -lt [int]$Cfg.wait_seconds) { continue }
       $c = $list | Where-Object { $_.title -eq $t } | Select-Object -First 1
       if (-not $c) { $pending.Remove($t); continue }
-      if ($Cfg.skip_when_line_in_front -and [LW]::GetForegroundWindow() -eq $hwnd) { Log "你正在用 LINE，「$t」先不插手"; continue }
-      $pending.Remove($t)
-      HandleChat $win $hwnd $c
+      if ($Cfg.skip_when_line_in_front -and [LW]::GetForegroundWindow() -eq $hwnd) { Log "你正在用 LINE，「$t」先不插手"
+        if (-not $busySaid.ContainsKey($t)) { $busySaid[$t] = $true; GAddClaim $t ([string]$c.preview) (GNow) 'busy'; Beat $true }   # 你正在用 LINE：手機也只擬稿，不插嘴
+        continue
+      }
+      $pending.Remove($t); $busySaid.Remove($t)
+      try { HandleChat $win $hwnd $c } finally {
+        GAddClaim $t $script:ReadText $script:ReadAt $script:Result
+        $lastBeat = Get-Date; Beat $true                  # 馬上告訴手機處理結果
+      }
       break
     }
     if ($first) { SaveKnown; Log "已記下目前 $($list.Count) 個聊天室，開始監看新訊息…" }
