@@ -7,6 +7,8 @@
 - 預設用**本地模型**（Ollama），免費、不用 Key、訊息不會傳出電腦；也可以改用 Gemini
 - 預設**擬稿模式**：AI 回覆放進輸入框，你看過按 Enter 才送出
 
+> **建議以電腦版為主、[手機版](https://github.com/steve19860004/line-ai-reply)補位：** 電腦版能自動往回讀每位聯絡人的舊對話，手機版只讀得到通知。[兩版比較](https://steve19860004.github.io/timeline-macrodroid-guide/linepc.html)
+
 ## 下載
 
 👉 [LINE-AI-PC.zip](https://github.com/steve19860004/line-pc-reply/releases/latest/download/LINE-AI-PC.zip)
