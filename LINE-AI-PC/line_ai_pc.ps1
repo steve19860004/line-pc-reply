@@ -50,7 +50,7 @@ $DefaultCfg = [ordered]@{
   ollama_model       = 'qwen2.5:7b'
   ollama_url         = 'http://127.0.0.1:11434'
   api_key            = ''             # provider 用 gemini 時才需要
-  model              = 'gemini-2.5-flash'
+  model              = 'gemini-3.5-flash-lite'
   mode               = 'draft'        # draft＝放進輸入框讓你按 Enter；auto＝直接送出
   persona            = '你是我的 LINE AI 小幫手，用繁體中文、口氣親切簡短（1～3 句）。先表明是 AI 小幫手、本人看到會親自回覆。不知道的事不要亂編，不要報價、不要答應折扣或時間，這些都說本人會確認。'
   industry           = ''
@@ -87,6 +87,7 @@ function LoadCfg {
   $added = $false
   foreach ($k in $DefaultCfg.Keys) { if (-not ($c.PSObject.Properties.Name -contains $k)) { $c | Add-Member -NotePropertyName $k -NotePropertyValue $DefaultCfg[$k]; $added = $true } }
   if (-not $c.ollama_model) { $c.ollama_model = $DefaultCfg.ollama_model; $added = $true }
+  if ($c.model -match '^gemini-(1\.|2\.0|2\.5)') { $c.model = 'gemini-3.5-flash-lite'; $added = $true }   # 舊模型會被 Google 停用，換成現行的輕量版
   if ($c.ollama_url -match 'localhost') { $c.ollama_url = $c.ollama_url -replace 'localhost', '127.0.0.1'; $added = $true }   # 避免 IPv6 連不到
   if ($added) { try { ($c | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8 } catch {} }   # 舊設定檔補上新欄位
   return $c
@@ -289,7 +290,7 @@ function AskAI($title, $history) {
       $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
       if ($code -eq 429) { Log "AI 額度用完了（429），免費額度每天會重置"; Notify 'LINE AI 回覆' 'AI 額度用完了，免費額度每天會重置'; return $null }
       if ($code -eq 401 -or $code -eq 403) { Log "AI Key 無效或沒權限（$code），請檢查 設定.json 的 api_key"; return $null }
-      if ($code -eq 404) { Log "找不到模型 $($Cfg.model)，請把 model 改成 gemini-2.5-flash"; return $null }
+      if ($code -eq 404) { Log "找不到模型 $($Cfg.model)，請把 model 改成 gemini-3.5-flash-lite"; return $null }
       Log "AI 失敗：$($_.Exception.Message)"; Start-Sleep -Seconds 2
     }
   }
