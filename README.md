@@ -9,6 +9,8 @@
 
 > **建議以電腦版為主、[手機版](https://github.com/steve19860004/line-ai-reply)補位：** 電腦版能自動往回讀每位聯絡人的舊對話，手機版只讀得到通知。[兩版比較](https://steve19860004.github.io/timeline-macrodroid-guide/linepc.html)
 
+> ⚠️ 這不是 LINE 官方工具。它只在對方傳訊息來時一對一回覆，不會群發，但自動回覆仍可能不符合 LINE 條款，不能保證帳號不受影響。建議先用「擬稿模式」，自己看過再送。
+
 ## 下載
 
 👉 [LINE-AI-PC.zip](https://github.com/steve19860004/line-pc-reply/releases/latest/download/LINE-AI-PC.zip)
