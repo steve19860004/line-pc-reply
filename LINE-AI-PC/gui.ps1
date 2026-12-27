@@ -8,7 +8,7 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.7.0'
+$Version = '1.7.1'
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
 function Log($s) { }   # decision.ps1 會用到；視窗這邊不寫紀錄
 . (Join-Path $Here 'decision.ps1')  # 分流預設清單、客人資料
