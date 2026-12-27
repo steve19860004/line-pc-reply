@@ -160,7 +160,7 @@ function ToShared($c) {
     awayEnabled = [bool]$c.away_enabled; awayText = [string]$c.away_text
     decisionEnabled = [bool]$c.decision_enabled; decisionTier = [string]$c.decision_tier
     decisionUrgentTh = [int]$c.decision_urgent_th; decisionSkipTh = [int]$c.decision_skip_th; decisionCats = [string]$c.decision_cats
-    pc = [ordered]@{ job_checklist = @($c.job_checklist); wait_seconds = $c.wait_seconds; max_per_contact_10min = $c.max_per_contact_10min; provider = $c.provider; ollama_model = $c.ollama_model }
+    pc = [ordered]@{ job_checklist = @($c.job_checklist); wait_seconds = $c.wait_seconds; max_per_contact_10min = $c.max_per_contact_10min }   # 本地模型、AI 來源是每台電腦自己的，不同步
   }
 }
 function FromShared($o, $c) {
@@ -172,8 +172,9 @@ function FromShared($o, $c) {
   if ($names -contains 'persona' -and $o.persona) { SetP 'persona' $o.persona }
   if ($names -contains 'industry') { SetP 'industry' ([string]$o.industry) }
   if ($names -contains 'autoSend') { SetP 'mode' $(if ($o.autoSend) { 'auto' } else { 'draft' }) }
-  if ($names -contains 'whitelist') { SetP 'only_reply' $(if ($o.onlyWhitelist) { @($o.whitelist) } else { @() }) }
-  if ($names -contains 'blacklist') { SetP 'never_reply' @($o.blacklist) }
+  function CleanList($v) { return ,[object[]]@(@($v) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -and $_ -ne 'null' }) }
+  if ($names -contains 'whitelist') { SetP 'only_reply' $(if ($o.onlyWhitelist) { CleanList $o.whitelist } else { @() }) }
+  if ($names -contains 'blacklist') { SetP 'never_reply' (CleanList $o.blacklist) }
   if ($names -contains 'kwRules') {
     $qr = [ordered]@{}
     foreach ($line in ([string]$o.kwRules -split '[\r\n]+')) { $i = $line.IndexOf('='); if ($i -gt 0) { $v = $line.Substring($i + 1).Trim(); foreach ($k in ($line.Substring(0, $i) -split '[,，]')) { if ($k.Trim() -and $v) { $qr[$k.Trim()] = $v } } } }
@@ -192,7 +193,7 @@ function FromShared($o, $c) {
   if ($names -contains 'decisionUrgentTh') { SetP 'decision_urgent_th' ([int]$o.decisionUrgentTh) }
   if ($names -contains 'decisionSkipTh') { SetP 'decision_skip_th' ([int]$o.decisionSkipTh) }
   if ($names -contains 'decisionCats' -and $o.decisionCats) { SetP 'decision_cats' ([string]$o.decisionCats) }
-  if ($names -contains 'pc' -and $o.pc) { foreach ($p in $o.pc.PSObject.Properties) { SetP $p.Name $p.Value } }
+  if ($names -contains 'pc' -and $o.pc) { foreach ($p in $o.pc.PSObject.Properties) { if ($p.Name -notin @('provider', 'ollama_model', 'ollama_url', 'api_key')) { SetP $p.Name $p.Value } } }
 }
 function GHash($c) {
   $s = (ToShared $c) | ConvertTo-Json -Depth 6 -Compress
