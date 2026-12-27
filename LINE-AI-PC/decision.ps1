@@ -4,15 +4,22 @@
 $DecDefaultCats = @"
 急件｜急件｜Urgent: needs help today, e.g. water leaking now, equipment dead or smoking, safety risk, customer begging for same-day service.
 報修｜回覆｜Repair or service request without same-day urgency, including messages that say it is not urgent.
+清洗保養｜回覆｜Request for cleaning, washing or regular maintenance of equipment or premises, e.g. wanting an air conditioner washed, with nothing broken. If the message asks how much it costs, it is a price question instead.
 詢價｜回覆｜Asking price, cost, estimate, warranty or what the price includes.
 預約｜回覆｜Scheduling, rescheduling, confirming an appointment, or asking whether the technician has arrived.
 閒聊｜略過｜Greeting, thanks, acknowledgement like OK/received, small talk, compliments, sticker-like text.
 廣告｜略過｜Advertisement, spam, scam, phishing link, loan/investment/job pitch, fake prize or parcel notice.
 "@
+# v1.6.0 以前的預設六類：存過的人自動換成新的預設（自己改過的不動）
+function DecIsOldDefault([string]$t) {
+  $names = @($t -split '[\r\n]+' | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })
+  $cur = @($DecDefaultCats -split '[\r\n]+' | Where-Object { $_.Trim() -and $_ -notlike '清洗保養*' } | ForEach-Object { $_.Trim() })
+  return (($names -join "`n") -eq ($cur -join "`n"))
+}
 $DecStatPath = Join-Path $Here 'decision_stats.json'
 
 function DecCats($c) {
-  $t = if ($c.decision_cats) { [string]$c.decision_cats } else { $DecDefaultCats }
+  $t = if ($c.decision_cats -and -not (DecIsOldDefault $c.decision_cats)) { [string]$c.decision_cats } else { $DecDefaultCats }
   $l = @()
   foreach ($line in ($t -split '[\r\n]+')) {
     $p = @($line -split '[｜|]' | ForEach-Object { $_.Trim() })
@@ -72,14 +79,15 @@ function Classify($c, [string]$text, [switch]$Force) {
   } catch { DecCount $null; Log "決策分流失敗：$($_.Exception.Message)，改用原本流程"; return $null }
 }
 
-# 30 則驗收測試（不會回覆任何人）
+# 35 則驗收測試（不會回覆任何人）
 $DecTests = @(
   @('冷氣一直滴水，地板都濕了，今天能來嗎','急件'), @('壓縮機好像燒了，有焦味','急件'), @('小孩發燒，冷氣完全不冷，拜託今天處理','急件'), @('室外機冒煙，我先關電源了','急件'), @('水從出風口用噴的，快來救命','急件'),
   @('冷氣不太冷，找時間來看看','報修'), @('遙控器沒反應，換電池也沒用','報修'), @('運轉有怪聲，嗡嗡嗡的','報修'), @('不急，下週再來修也可以','報修'), @('之前洗過，現在又有霉味','報修'),
   @('洗一台分離式多少錢','詢價'), @('三房兩廳裝冷氣大概多少','詢價'), @('移機費用怎麼算','詢價'), @('你們清洗有保固嗎，價格含什麼','詢價'), @('變頻跟定頻差多少錢','詢價'),
   @('明天下午三點可以嗎','預約'), @('我改約週六早上','預約'), @('師傅到了嗎，我在樓下等','預約'), @('剛剛那個時間我不行，換晚上','預約'), @('確認一下明天十點，地址是板橋','預約'),
   @('謝謝師傅，辛苦了','閒聊'), @('好喔收到','閒聊'), @('早安','閒聊'), @('哈哈你講話很幽默','閒聊'), @('讚','閒聊'),
-  @('限時優惠！貸款免保人加 LINE','廣告'), @('您中獎了，點連結領取','廣告'), @('投資股票保證獲利，老師帶單','廣告'), @('兼職在家月入十萬','廣告'), @('您的包裹異常，請點此確認','廣告')
+  @('限時優惠！貸款免保人加 LINE','廣告'), @('您中獎了，點連結領取','廣告'), @('投資股票保證獲利，老師帶單','廣告'), @('兼職在家月入十萬','廣告'), @('您的包裹異常，請點此確認','廣告'),
+  @('我想要洗冷氣','清洗保養'), @('冷氣兩年沒洗了，想約保養','清洗保養'), @('家裡三台分離式要清洗','清洗保養'), @('可以幫忙清洗吊隱式冷氣嗎','清洗保養'), @('想做年度保養','清洗保養')
 )
 function DecRunTests($c) {
   $uTh = [int]$c.decision_urgent_th / 100.0; $sTh = [int]$c.decision_skip_th / 100.0
@@ -97,7 +105,7 @@ function DecRunTests($c) {
     if ($exp -eq '廣告' -and $skip) { $ads++ }
   }
   $avg = if ($msN) { [int]($msSum / $msN) } else { 0 }
-  $rep = "分類正確：$ok / 30`r`n急件召回（會響鈴）：$uHit / 5`r`n誤報（不是急件卻響鈴）：$fa 則`r`n第 9 則「不急，下週再來修也可以」：$(if ($no9) {'沒響鈴 ✓'} else {'誤響鈴 ✗'})`r`n廣告略過：$ads / 5`r`n平均延遲：$avg 毫秒（$msN 次成功、$fails 次失敗）`r`n門檻：急件 $($c.decision_urgent_th)%、略過 $($c.decision_skip_th)%`r`n"
+  $rep = "分類正確：$ok / $($DecTests.Count)`r`n急件召回（會響鈴）：$uHit / 5`r`n誤報（不是急件卻響鈴）：$fa 則`r`n第 9 則「不急，下週再來修也可以」：$(if ($no9) {'沒響鈴 ✓'} else {'誤響鈴 ✗'})`r`n廣告略過：$ads / 5`r`n平均延遲：$avg 毫秒（$msN 次成功、$fails 次失敗）`r`n門檻：急件 $($c.decision_urgent_th)%、略過 $($c.decision_skip_th)%`r`n"
   $rep += if ($uHit -eq 5 -and $no9 -and $ads -eq 5) { "`r`n✅ 通過驗收標準`r`n" } else { "`r`n⚠️ 未全部通過，可調整門檻後再測`r`n" }
   if ($wrong.Count) { $rep += "`r`n分錯的：`r`n" + ($wrong -join "`r`n") }
   return $rep

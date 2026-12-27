@@ -75,7 +75,7 @@ $DefaultCfg = [ordered]@{
   decision_tier      = ''             # paid／free：要先選才會啟用
   decision_urgent_th = 80
   decision_skip_th   = 85
-  decision_cats      = ''             # 空白＝預設六類
+  decision_cats      = ''             # 空白＝預設七類
   decision_with_local = $false        # 用本地模型時也用分流（訊息會送到 Google 分類）
   use_customer_ctx   = $true          # 擬稿時參考手機同步過來的客人資料
 }
@@ -296,10 +296,23 @@ function AskAI($title, $history) {
   }
   return $null
 }
-# 簡體字轉繁體（用 Windows 內建轉換，本地模型偶爾會混簡體字）
+# 簡體字轉繁體（本地模型偶爾會混簡體字）。整句轉換會把正確的「台」也變成「臺」，
+# 所以先看有沒有真的混到簡體字（Big5 沒有、而且轉得出繁體的字），沒有就原文不動；轉完再把「臺」改回台灣常用的「台」。
 function ToTrad($t) {
-  try { return [Microsoft.VisualBasic.Strings]::StrConv($t, [Microsoft.VisualBasic.VbStrConv]::TraditionalChinese, 1028) } catch { return $t }
+  try {
+    if (-not $script:Big5) { $script:Big5 = [Text.Encoding]::GetEncoding(950, [Text.EncoderFallback]::ExceptionFallback, [Text.DecoderFallback]::ExceptionFallback) }
+    $mixed = $false
+    foreach ($ch in $t.ToCharArray()) {
+      if ([int]$ch -lt 0x4E00 -or [int]$ch -gt 0x9FFF) { continue }
+      try { [void]$script:Big5.GetByteCount([string]$ch) } catch { if ((StrTrad ([string]$ch)) -ne [string]$ch) { $mixed = $true; break } }
+    }
+    if (-not $mixed) { return $t }
+    $r = StrTrad $t
+    if (-not $t.Contains('臺')) { $r = $r.Replace('臺', '台') }
+    return $r
+  } catch { return $t }
 }
+function StrTrad([string]$x) { [Microsoft.VisualBasic.Strings]::StrConv($x, [Microsoft.VisualBasic.VbStrConv]::TraditionalChinese, 1028) }
 # 先把本地模型載入顯示卡記憶體，第一位客人才不用等很久
 function WarmUp {
   if ($Cfg.provider -ne 'ollama') { return }

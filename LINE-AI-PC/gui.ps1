@@ -8,7 +8,7 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.6.0'
+$Version = '1.6.1'
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
 function Log($s) { }   # decision.ps1 會用到；視窗這邊不寫紀錄
 . (Join-Path $Here 'decision.ps1')  # 分流預設清單、客人資料
@@ -104,7 +104,7 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
           </WrapPanel>
           <TextBlock Style="{StaticResource Sub}" Text="分類清單（每行：名稱｜急件／回覆／略過｜說明）"/>
           <TextBox x:Name="tbDecCats" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="90"/>
-          <WrapPanel><Button x:Name="btnDecReset" Content="還原預設六類"/><Button x:Name="btnDecTest" Content="🧪 跑 30 則驗收測試"/></WrapPanel>
+          <WrapPanel><Button x:Name="btnDecReset" Content="還原預設七類"/><Button x:Name="btnDecTest" Content="🧪 跑 35 則驗收測試"/></WrapPanel>
           <TextBlock x:Name="txtDecStats" Style="{StaticResource Sub}"/>
         </StackPanel></Border>
 
@@ -256,7 +256,7 @@ function LoadUi {
   $ui.rbTierPaid.IsChecked = ($c.decision_tier -eq 'paid'); $ui.rbTierFree.IsChecked = ($c.decision_tier -eq 'free')
   $ui.cbDecLocal.IsChecked = [bool]$c.decision_with_local
   $ui.tbDecUrg.Text = J $c.decision_urgent_th; $ui.tbDecSkip.Text = J $c.decision_skip_th
-  $ui.tbDecCats.Text = if ($c.decision_cats) { [string]$c.decision_cats } else { $DecDefaultCats.Trim() }
+  $ui.tbDecCats.Text = if ($c.decision_cats -and -not (DecIsOldDefault $c.decision_cats)) { [string]$c.decision_cats } else { $DecDefaultCats.Trim() }
   $ui.cbCust.IsChecked = ($c.use_customer_ctx -ne $false)
   ShowDec
   ShowIndustry
@@ -315,7 +315,7 @@ function ShowDec {
 $script:DecProc = $null
 function CheckDecTest {
   if (-not $script:DecProc -or -not $script:DecProc.HasExited) { return }
-  $script:DecProc = $null; $ui.btnDecTest.Content = '🧪 跑 30 則驗收測試'
+  $script:DecProc = $null; $ui.btnDecTest.Content = '🧪 跑 35 則驗收測試'
   $f = Join-Path $Here 'decision_test.txt'
   $rep = if (Test-Path $f) { (Get-Content -Raw -Encoding UTF8 $f).Trim() } else { '測試沒有完成，請看 ⑧ 最近事件' }
   [System.Windows.MessageBox]::Show($win, $rep, '決策分流驗收結果', 'OK', 'Information') | Out-Null
