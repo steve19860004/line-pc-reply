@@ -8,10 +8,11 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.6.1'
+$Version = '1.7.0'
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
 function Log($s) { }   # decision.ps1 會用到；視窗這邊不寫紀錄
 . (Join-Path $Here 'decision.ps1')  # 分流預設清單、客人資料
+. (Join-Path $Here 'history.ps1')   # 每位聯絡人的對話記錄
 
 function RunMain([string]$extra, [switch]$Wait) {
   $a = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Main`" $extra"
@@ -140,6 +141,14 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
         </StackPanel></Border>
 
         <Border Style="{StaticResource Card}"><StackPanel>
+          <TextBlock Style="{StaticResource CardTitle}" Text="📚 每位聯絡人的對話記錄"/>
+          <CheckBox x:Name="cbHist" Content="擬稿時參考以前的對話（會自動累積）"/>
+          <TextBlock x:Name="txtHist" Style="{StaticResource Sub}"/>
+          <WrapPanel><Button x:Name="btnHistRead" Content="📚 讀取所有聯絡人的對話"/><Button x:Name="btnHistImport" Content="匯入 LINE 聊天記錄（.txt）"/><Button x:Name="btnHistClear" Content="清除全部"/></WrapPanel>
+          <TextBlock Style="{StaticResource Sub}" Text="記錄只存在這台電腦，不會同步。擬稿時只挑相關的幾段給 AI；用 Gemini 時這幾段會送到 Google，用本地模型就不會離開電腦。群組、不回名單和有未讀的對話不會讀取。想要更早的紀錄：在 LINE 電腦版打開對話 → 右上角 ⋮ → 儲存聊天，再匯入。"/>
+        </StackPanel></Border>
+
+        <Border Style="{StaticResource Card}"><StackPanel>
           <TextBlock Style="{StaticResource CardTitle}" Text="⑧ 最近事件"/>
           <TextBox x:Name="tbLog" IsReadOnly="True" TextWrapping="Wrap" Height="220" VerticalScrollBarVisibility="Auto" FontFamily="Consolas, Microsoft JhengHei UI" FontSize="12"/>
           <Button x:Name="btnOpenLog" Content="打開完整紀錄" HorizontalAlignment="Left"/>
@@ -258,6 +267,7 @@ function LoadUi {
   $ui.tbDecUrg.Text = J $c.decision_urgent_th; $ui.tbDecSkip.Text = J $c.decision_skip_th
   $ui.tbDecCats.Text = if ($c.decision_cats -and -not (DecIsOldDefault $c.decision_cats)) { [string]$c.decision_cats } else { $DecDefaultCats.Trim() }
   $ui.cbCust.IsChecked = ($c.use_customer_ctx -ne $false)
+  $ui.cbHist.IsChecked = ($c.use_history -ne $false); ShowHist
   ShowDec
   ShowIndustry
   $d = DriveDir
@@ -296,6 +306,7 @@ function SaveUi {
   SetP 'decision_skip_th' $(if ([int]::TryParse($ui.tbDecSkip.Text, [ref]$n)) { [Math]::Min(99, [Math]::Max(30, $n)) } else { 85 })
   SetP 'decision_cats' $(if ($ui.tbDecCats.Text.Trim() -eq $DecDefaultCats.Trim()) { '' } else { $ui.tbDecCats.Text.Trim() })
   SetP 'use_customer_ctx' ([bool]$ui.cbCust.IsChecked)
+  SetP 'use_history' ([bool]$ui.cbHist.IsChecked)
   ($c | ConvertTo-Json -Depth 6) | Set-Content -Path $CfgPath -Encoding UTF8
   if ($c.auto_cloud_backup) { $f = CloudFile; if ($f) { try { WriteShared $f } catch {} } }
   if ((GSignedIn) -and (GLoad).auto -ne $false) { try { if (GPushIfChanged $c) { $script:GMsg = '已把設定上傳到 Google 雲端' } } catch { $script:GMsg = '上傳失敗：' + (GErrText $_.Exception.Message) }; ShowGoogle }
@@ -311,6 +322,15 @@ function ShowDec {
   $ui.txtDecStats.Text = "本月分流呼叫：約 $n 次（失敗 $f 次）・平均 $avg 毫秒。分類結果寫在 ⑧ 最近事件。"
   $cp = Join-Path $Here 'customers.json'
   $ui.txtCust.Text = if (Test-Path $cp) { try { $k = @((Get-Content -Raw -Encoding UTF8 $cp | ConvertFrom-Json).customers.PSObject.Properties).Count; "已從手機同步 $k 位客人的資料（$((Get-Item $cp).LastWriteTime.ToString('M/d HH:mm'))）" } catch { '' } } else { '還沒有客人資料：手機版要登入同一個 Google 帳號，並在 ⑨ 打開「把客人資料同步給電腦版」。' }
+}
+$script:HistProc = $null
+function ShowHist { $h = HistStats; $ui.txtHist.Text = if ($h.people) { "已記住 $($h.people) 位聯絡人、共 $($h.msgs) 則訊息" } else { '還沒有記錄：按「讀取所有聯絡人的對話」，或讓它在監看時慢慢累積。' } }
+function CheckHist {
+  if (-not $script:HistProc) { return }
+  $f = Join-Path $Here 'history_status.txt'
+  $t = if (Test-Path $f) { try { ([IO.File]::ReadAllText($f)).Trim() } catch { '' } } else { '' }
+  if ($script:HistProc.HasExited) { $script:HistProc = $null; $ui.btnHistRead.Content = '📚 讀取所有聯絡人的對話'; ShowHist; if ($t) { $ui.txtHist.Text += "`n" + $t } }
+  elseif ($t) { $ui.txtHist.Text = $t }
 }
 $script:DecProc = $null
 function CheckDecTest {
@@ -418,6 +438,21 @@ $ui.btnExport.Add_Click({
   $d = New-Object System.Windows.Forms.SaveFileDialog; $d.Filter = '設定檔 (*.json)|*.json'; $d.FileName = 'LINE-AI-設定.json'
   if ($d.ShowDialog() -eq 'OK') { WriteShared $d.FileName; Toast '已匯出（不含 Gemini Key）。手機版 ⑨「從檔案匯入」也能讀這個檔案。' }
 })
+$ui.btnHistRead.Add_Click({
+  if ($script:HistProc) { try { $script:HistProc.Kill() } catch {}; return }
+  SaveUi; Remove-Item (Join-Path $Here 'history_status.txt') -ErrorAction SilentlyContinue
+  $script:HistProc = RunMain '-ReadHistory'; $ui.btnHistRead.Content = '■ 停止讀取'; $ui.txtHist.Text = '準備讀取…（這段時間請先不要操作 LINE）'
+})
+$ui.btnHistImport.Add_Click({
+  $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'LINE 聊天記錄 (*.txt)|*.txt'; $d.Multiselect = $true
+  if ($d.ShowDialog() -ne 'OK') { return }
+  $ok = @(); $bad = @()
+  foreach ($f in $d.FileNames) { $r = try { HistImport $f } catch { $null }; if ($r) { $ok += "「$($r.name)」$($r.count) 則" } else { $bad += [IO.Path]::GetFileName($f) } }
+  ShowHist; Toast ("已匯入：$(if ($ok) { $ok -join '、' } else { '無' })" + $(if ($bad) { "`n看不懂的檔案：$($bad -join '、')" } else { '' }))
+})
+$ui.btnHistClear.Add_Click({
+  if ([System.Windows.MessageBox]::Show($win, '要刪除這台電腦上記住的全部對話嗎？（LINE 裡的對話不受影響）', '清除對話記錄', 'YesNo', 'Question') -eq 'Yes') { Remove-Item -LiteralPath $HistDir -Recurse -Force -ErrorAction SilentlyContinue; ShowHist }
+})
 $ui.btnImport.Add_Click({
   $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = '設定檔 (*.json)|*.json|所有檔案|*.*'
   $g = DriveDir; if ($g) { $d.InitialDirectory = $g }
@@ -465,6 +500,6 @@ ShowGoogle
 Refresh
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(2)
-$timer.Add_Tick({ Refresh; CheckTest; CheckLogin; CheckDecTest })
+$timer.Add_Tick({ Refresh; CheckTest; CheckLogin; CheckDecTest; CheckHist })
 $timer.Start()
 [void]$win.ShowDialog()
