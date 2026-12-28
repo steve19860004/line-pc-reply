@@ -100,6 +100,7 @@ $Cfg = LoadCfg
 if ($InitConfig) { exit }
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號同步
 . (Join-Path $Here 'decision.ps1')   # 決策模型分流、客人資料
+. (Join-Path $Here 'agree.ps1')     # 提議／已確認
 . (Join-Path $Here 'history.ps1')   # 每位聯絡人的對話記錄
 if ($Stopped) { try { GHeartbeat $false $false } catch {}; exit }   # 監看停止：告訴手機
 if ($DecisionTest) {
@@ -276,7 +277,8 @@ function RestoreFocus($prev) {
 function IsAsking([string]$t) { return ($t -match '[?？]|嗎|什麼|怎麼|怎樣|多少|哪|為什麼|何時|幾點|請問|記得|能不能|可不可以|有沒有') }
 $MustReply = "`n`n（補充規則，優先於上面的人設：對方在問問題，或提到以前說過、答應過的事，一定要回一句，不可以略過。以前的對話裡查得到就照實簡短說出來；查不到或不確定，就客氣地請對方說清楚一點，或說會請本人確認，絕對不要編造承諾、時間或價格）"
 function AskAI($title, $history, [switch]$Force) {
-  $convo = ($history | ForEach-Object { if ($_.me) { "我：$($_.text)" } else { "$($title)：$($_.text)" } }) -join "`n"
+  $h = @($history)
+  $convo = (@(for ($i = 0; $i -lt $h.Count; $i++) { "$(if ($h[$i].me) { '我' } else { $title })：$($h[$i].text)$(AgTag $h $i)" })) -join "`n"
   $known = if ($Cfg.use_customer_ctx) { CustomerContext $title } else { '' }
   if ($known) { Log "「$title」找到客人紀錄，擬稿時參考" }
   $knownTxt = if ($known) { "`n`n（以下是你在其他工具裡對這位客人的紀錄，可以自然用上，讓對方覺得你記得他；不要整段念出來、不要提到資料從哪裡來、不要編造紀錄裡沒有的事）`n$known" } else { '' }
@@ -288,9 +290,9 @@ function AskAI($title, $history, [switch]$Force) {
   }
   $check = (@($Cfg.job_checklist) | ForEach-Object { "・$_" }) -join "`n"
   $forceTxt = if ($Force) { "`n`n（對方正在等你回答，這次一定要寫出一句回覆，不可以輸出 SKIP）" } else { '' }
-  $prompt = "$($Cfg.persona)$MustReply`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n如果對方有需求要處理（詢問、預約、叫修、下單等），看看對話裡下面這些資料有沒有齊，缺的請客氣地請對方補（一次最多問兩項，已經講過的不要再問）：`n$check`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。只有對方純粹是客套結尾（好、謝謝、收到、貼圖）或廣告時，才只輸出 SKIP。$knownTxt$histTxt`n`n（現在的對話）`n$convo$forceTxt"
+  $prompt = "$($Cfg.persona)$MustReply$AgRule`n一定要用繁體中文（台灣用語），不可以用簡體字。`n`n如果對方有需求要處理（詢問、預約、叫修、下單等），看看對話裡下面這些資料有沒有齊，缺的請客氣地請對方補（一次最多問兩項，已經講過的不要再問）：`n$check`n`n以下是和「$title」的最近對話，請只寫出我下一句要回的話，不要加引號或說明。只有對方純粹是客套結尾（好、謝謝、收到、貼圖）或廣告時，才只輸出 SKIP。$knownTxt$histTxt`n`n（現在的對話）`n$convo$forceTxt"
   if ($Cfg.provider -eq 'ollama') {
-    $sw = [Diagnostics.Stopwatch]::StartNew(); $a = AskOllama $prompt
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $a = AskOllama $prompt; if ($a) { $a = $a -replace '〔[^〕]*〕', '' }
     Log "（本地模型想了 $([Math]::Round($sw.Elapsed.TotalSeconds,1)) 秒）"; return $a
   }
   if (-not $Cfg.api_key) { return "（測試回覆）收到您的訊息了，師傅稍後回覆您喔！" }
@@ -300,7 +302,7 @@ function AskAI($title, $history, [switch]$Force) {
     try {
       $r = Invoke-RestMethod -Method Post -Uri $url -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 60
       $txt = ($r.candidates[0].content.parts | ForEach-Object { $_.text }) -join ''
-      return (ToTrad $txt.Trim())
+      return ((ToTrad $txt.Trim()) -replace '〔[^〕]*〕', '')
     } catch {
       $code = 0; try { $code = [int]$_.Exception.Response.StatusCode } catch {}
       if ($code -eq 429) { Log "AI 額度用完了（429），免費額度每天會重置"; Notify 'LINE AI 回覆' 'AI 額度用完了，免費額度每天會重置'; return $null }
@@ -539,6 +541,7 @@ function HandleChat($win, $hwnd, $chat) {
       }
     }
     $why = GuardWhy $ans
+    if (-not $why -and $Cfg.reply_guard) { $why = AgCheck $ans @(HistLoad $title | ForEach-Object { $_ }) ([string]$Cfg.persona) }
     if (-not $why -and $recent.Count -ge $Cfg.max_per_contact_10min) { $why = "10 分鐘內已自動回 $($recent.Count) 次，疑似跟機器人互回" }
     if (-not $box) { Log "找不到輸入框，略過"; return }
     Deliver $hwnd $box $title $ans $why

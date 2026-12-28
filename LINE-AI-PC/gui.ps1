@@ -8,10 +8,11 @@ $CfgPath = Join-Path $Here '設定.json'
 $LogPath = Join-Path $Here '紀錄.txt'
 $PidPath = Join-Path $Here 'monitor.pid'
 $StatePath = Join-Path $Here 'state.json'
-$Version = '1.7.1'
+$Version = '1.8.0'
 . (Join-Path $Here 'gdrive.ps1')   # Google 帳號登入與同步
 function Log($s) { }   # decision.ps1 會用到；視窗這邊不寫紀錄
 . (Join-Path $Here 'decision.ps1')  # 分流預設清單、客人資料
+. (Join-Path $Here 'agree.ps1')
 . (Join-Path $Here 'history.ps1')   # 每位聯絡人的對話記錄
 
 function RunMain([string]$extra, [switch]$Wait) {
@@ -125,7 +126,7 @@ $Cfg = Get-Content -Raw -Encoding UTF8 $CfgPath | ConvertFrom-Json
           <TextBox x:Name="tbQuiet" Width="80" HorizontalAlignment="Left"/>
           <TextBlock x:Name="txtMuted" Style="{StaticResource Sub}"/>
           <Button x:Name="btnUnmute" Content="全部恢復 AI" HorizontalAlignment="Left"/>
-          <CheckBox x:Name="cbGuard" Content="🛡️ AI 回覆安全檢查（提到金額、匯款、連結、保證打折 → 改擬稿）"/>
+          <CheckBox x:Name="cbGuard" Content="🛡️ AI 回覆安全檢查（金額、匯款、連結、沒確認的時間 → 改擬稿）"/>
           <CheckBox x:Name="cbFront" Content="我正在用 LINE 時不插手"/>
           <TextBlock Style="{StaticResource Sub}" Text="同一人 10 分鐘內最多自動回幾次（防機器人互回）"/>
           <TextBox x:Name="tbMax" Width="80" HorizontalAlignment="Left"/>

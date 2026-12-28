@@ -94,7 +94,7 @@ function HistContext([string]$title, $visible, [int]$budget) {
     if ($prev -ge 0 -and $i -eq $prev + 1 -and (HistNorm $all[$i]) -ceq (HistNorm $all[$prev])) { $prev = $i; continue }   # 連續重複的只留一句
     if ($prev -ge 0 -and $i -ne $prev + 1) { $out.Add('…') }
     $t = [string]$all[$i].text; if ($t.Length -gt 120) { $t = $t.Substring(0, 120) + '…' }
-    $out.Add("$(if ($all[$i].d) { "[$($all[$i].d)] " })$(if ($all[$i].me) {'我'} else {$title})：$t"); $prev = $i
+    $out.Add("$(if ($all[$i].d) { "[$($all[$i].d)] " })$(if ($all[$i].me) {'我'} else {$title})：$t$(AgTag $all $i)"); $prev = $i
   }
   $script:HistPicked = $pick.Count
   return ($out -join "`n")
