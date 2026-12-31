@@ -38,7 +38,7 @@ function AgStatus($all, [int]$i) {
     $r = [string]$all[$k].text
     if ($r -match $AgCancel -or $r -match '不行|不方便|沒辦法|沒空|不用了') { return 'proposed' }
     if (AgIsYes $r) {
-      foreach ($x in (AgTokens $r)) { if ($x -match '^[DTP]' -and -not $mine.Contains($x) -and @($mine | Where-Object { $_[0] -eq $x[0] }).Count) { return 'proposed' } }   # 答應的是別的時間
+      foreach ($x in (AgTokens $r)) { if ($x -match '^[DCTP]' -and -not $mine.Contains($x) -and @($mine | Where-Object { $_[0] -eq $x[0] }).Count) { return 'proposed' } }   # 答應的是別的時間
       if ($yes -lt 0) { $yes = $k }
     }
   }
